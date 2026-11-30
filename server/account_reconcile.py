@@ -28,6 +28,40 @@ _PREVIOUS_YEAR_NOTE = (
 )
 
 
+def _broker_detail(
+    summary: Supplemental1099Summary | None,
+) -> tuple[float, float, float, float] | None:
+    """Proceeds and the short-term / long-term wash split behind a broker total."""
+    if summary is None:
+        return None
+    return (
+        round(float(summary.short_term_proceeds), 2),
+        round(float(summary.long_term_proceeds), 2),
+        round(float(summary.short_term_wash_sale_disallowed), 2),
+        round(float(summary.long_term_wash_sale_disallowed), 2),
+    )
+
+
+def _sum_details(
+    summaries: list[Supplemental1099Summary],
+) -> tuple[float, float, float, float] | None:
+    if not summaries:
+        return None
+    totals = [0.0, 0.0, 0.0, 0.0]
+    for summary in summaries:
+        parts = _broker_detail(summary)
+        if parts is None:
+            continue
+        for index, value in enumerate(parts):
+            totals[index] += value
+    return (
+        round(totals[0], 2),
+        round(totals[1], 2),
+        round(totals[2], 2),
+        round(totals[3], 2),
+    )
+
+
 def _broker_tuple(
     summary: Supplemental1099Summary | None,
 ) -> tuple[float, float, float] | None:
@@ -205,12 +239,14 @@ def _row(
     note: str = "",
     form_broker_name: str | None = None,
     form_tax_year: int | None = None,
+    detail: tuple[float, float, float, float] | None = None,
 ) -> AccountReconcile:
     status = None
     if kind != "ira" and export is not None and not (broker is None and note):
         status = _status(broker, export)
     broker_values = broker if status != "no_1099" else None
     export_values = None if kind == "ira" else export
+    detail_values = detail if broker_values is not None else None
     return AccountReconcile(
         key=key,
         account_label=label,
@@ -224,6 +260,10 @@ def _row(
         export_short_term=None if export_values is None else export_values[0],
         export_long_term=None if export_values is None else export_values[1],
         export_wash=None if export_values is None else export_values[2],
+        broker_short_term_proceeds=None if detail_values is None else detail_values[0],
+        broker_long_term_proceeds=None if detail_values is None else detail_values[1],
+        broker_short_term_wash=None if detail_values is None else detail_values[2],
+        broker_long_term_wash=None if detail_values is None else detail_values[3],
         form_broker_name=None if broker_values is None else form_broker_name,
         form_tax_year=None if broker_values is None else form_tax_year,
     )
@@ -301,6 +341,7 @@ def build_account_reconciles(
             note=combined_note,
             form_broker_name=combined_broker_name,
             form_tax_year=combined_year,
+            detail=_sum_details(form_summaries),
         )
     ]
     for label in order:
@@ -346,6 +387,7 @@ def build_account_reconciles(
                 note=note,
                 form_broker_name=form_name,
                 form_tax_year=form_year,
+                detail=_broker_detail(assigned.get(label)),
             )
         )
     return rows

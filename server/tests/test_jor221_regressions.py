@@ -35,6 +35,7 @@ from wash_sale import detect_wash_sales
 from year_close_packet import (
     build_packet_payload,
     code_w_plain_text,
+    export_realized_totals,
     packet_plain_text,
     render_packet_pdf,
     same_year_compare_plain_text,
@@ -781,6 +782,202 @@ def test_packet_prints_a_per_account_only_1099(monkeypatch):
     assert "Individual:" in compare
     assert "Other/agentic:" in compare
     assert b"No supplemental 1099 was applied" not in render_packet_pdf(payload)
+
+
+_IRA_WASH = b"""Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount
+02/02/2026,02/02/2026,02/04/2026,QQQ,Invesco QQQ Trust,Buy,4,480.00,-1920.00
+03/02/2026,03/02/2026,03/04/2026,QQQ,Invesco QQQ Trust,Sell,4,450.00,1800.00
+03/03/2026,03/03/2026,03/05/2026,QQQ,Invesco QQQ Trust,Buy,4,450.00,-1800.00
+"""
+_INCOMPLETE = (
+    "Not every taxable account has a 1099 for this year, so Combined is not scored."
+)
+
+
+def _two_taxable_uploads():
+    return [
+        ("file", ("book.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
+        ("extra_files", ("other.csv", _OTHER_WASH, "text/csv")),
+        ("account_labels", (None, "individual")),
+        ("account_labels", (None, "other")),
+    ]
+
+
+def _pdf(name, label):
+    return [
+        ("account_1099s", (name, SAMPLE_1099.read_bytes(), "application/pdf")),
+        ("account_1099_labels", (None, label)),
+    ]
+
+
+def _rows_by_key(body):
+    return {row["key"]: row for row in body["account_reconciles"]}
+
+
+def _force_prior_filename(monkeypatch):
+    real_parse = main._parse_supplemental_1099_summary
+
+    def parse_prior_name(data, filename, symbols, expected_previous_year):
+        summary = real_parse(data, filename, symbols, expected_previous_year)
+        if str(filename or "").startswith("prior-"):
+            return summary.model_copy(update={"tax_year": 2025})
+        return summary
+
+    monkeypatch.setattr("main._parse_supplemental_1099_summary", parse_prior_name)
+
+
+def test_packet_partial_coverage_uses_the_covered_1099(monkeypatch):
+    _stub_prices(monkeypatch)
+    body = _analyze(_two_taxable_uploads() + _pdf("form-1099.pdf", "individual"))
+    individual = _rows_by_key(body)["individual"]
+    payload = build_packet_payload(body)
+    text = packet_plain_text(payload)
+    assert individual["broker_short_term_proceeds"] > 0
+    assert payload["short_term_proceeds"] == pytest.approx(
+        individual["broker_short_term_proceeds"]
+    )
+    assert payload["long_term_proceeds"] == pytest.approx(
+        individual["broker_long_term_proceeds"]
+    )
+    assert payload["short_term_wash_sale_disallowed"] == pytest.approx(
+        individual["broker_short_term_wash"]
+    )
+    assert payload["long_term_wash_sale_disallowed"] == pytest.approx(
+        individual["broker_long_term_wash"]
+    )
+    assert (
+        payload["short_term_wash_sale_disallowed"]
+        + payload["long_term_wash_sale_disallowed"]
+        > 0
+    )
+    assert payload["export_short_term_net"] == pytest.approx(
+        individual["export_short_term"]
+    )
+    assert payload["export_wash_sale_disallowed"] == pytest.approx(
+        individual["export_wash"]
+    )
+    assert _INCOMPLETE in text
+    assert _INCOMPLETE in same_year_compare_plain_text(payload)
+    assert "Individual:" in text
+    assert "Other/agentic:" not in text
+    assert b"Not every taxable account has a 1099" in render_packet_pdf(payload)
+
+
+def test_packet_export_excludes_ira_loss(monkeypatch):
+    _stub_prices(monkeypatch)
+    body = _analyze(
+        [
+            ("file", ("book.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
+            ("extra_files", ("other.csv", _OTHER_WASH, "text/csv")),
+            ("extra_files", ("ira.csv", _IRA_WASH, "text/csv")),
+            ("account_labels", (None, "individual")),
+            ("account_labels", (None, "other")),
+            ("account_labels", (None, "ira_traditional")),
+            *_pdf("form-1099.pdf", "individual"),
+            *_pdf("other-1099.pdf", "other"),
+        ]
+    )
+    taxable = [
+        row for row in body["account_reconciles"] if row["kind"] == "taxable"
+    ]
+    assert len(taxable) == 2
+    assert all(row["broker_wash"] is not None for row in taxable)
+    payload = build_packet_payload(body)
+    assert payload["export_short_term_net"] == pytest.approx(
+        sum(row["export_short_term"] for row in taxable)
+    )
+    assert payload["export_long_term_net"] == pytest.approx(
+        sum(row["export_long_term"] for row in taxable)
+    )
+    assert payload["export_wash_sale_disallowed"] == pytest.approx(
+        sum(row["export_wash"] for row in taxable)
+    )
+    combined = next(
+        row for row in body["account_reconciles"] if row["kind"] == "combined"
+    )
+    assert payload["export_short_term_net"] == pytest.approx(
+        combined["export_short_term"]
+    )
+    ira_lot = next(
+        lot
+        for lot in body["tax_lots"]
+        if lot.get("account_label") == "ira_traditional" and lot.get("symbol") == "QQQ"
+    )
+    assert ira_lot["quantity"] == pytest.approx(4)
+    # The IRA sale is outside the dashboard total. Moving the whole-book
+    # figure must not move the packet.
+    body["summary"]["realized_summary"]["net_st"] -= 120
+    shifted = build_packet_payload(body)
+    assert shifted["export_short_term_net"] == pytest.approx(
+        payload["export_short_term_net"]
+    )
+    assert export_realized_totals(body)["short_term_net"] != pytest.approx(
+        shifted["export_short_term_net"]
+    )
+
+
+def test_packet_prior_year_single_keeps_the_current_compare(monkeypatch):
+    _stub_prices(monkeypatch)
+    _force_prior_filename(monkeypatch)
+    body = _analyze(
+        _two_taxable_uploads()
+        + [
+            (
+                "supplemental_1099",
+                ("prior-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+        ]
+        + _pdf("form-1099.pdf", "individual")
+        + _pdf("other-1099.pdf", "other")
+    )
+    rows = _rows_by_key(body)
+    payload = build_packet_payload(body)
+    text = packet_plain_text(payload)
+    covered = (
+        rows["individual"]["broker_short_term_proceeds"]
+        + rows["other"]["broker_short_term_proceeds"]
+    )
+    assert payload["form_1099_tax_year"] == 2026
+    assert payload["same_year_compare"] is True
+    assert payload["short_term_proceeds"] == pytest.approx(covered)
+    assert payload["short_term_proceeds"] > body["supplemental_1099"]["short_term_proceeds"]
+    assert "1099 tax year: 2026" in text
+    assert "previous-year supplement" in text
+
+
+def test_packet_same_year_single_does_not_cover_the_other_account(monkeypatch):
+    _stub_prices(monkeypatch)
+    body = _analyze(
+        _two_taxable_uploads()
+        + [
+            (
+                "supplemental_1099",
+                ("current-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+        ]
+        + _pdf("other-1099.pdf", "other")
+    )
+    rows = _rows_by_key(body)
+    assert rows["individual"]["broker_wash"] is not None
+    assert rows["other"]["broker_wash"] is not None
+    payload = build_packet_payload(body)
+    covered = (
+        rows["individual"]["broker_short_term_proceeds"]
+        + rows["other"]["broker_short_term_proceeds"]
+    )
+    assert payload["short_term_proceeds"] == pytest.approx(covered)
+    assert payload["short_term_proceeds"] == pytest.approx(
+        body["supplemental_1099"]["short_term_proceeds"] * 2
+    )
+    assert payload["export_short_term_net"] == pytest.approx(
+        rows["individual"]["export_short_term"] + rows["other"]["export_short_term"]
+    )
+    assert payload["export_long_term_net"] == pytest.approx(
+        rows["individual"]["export_long_term"] + rows["other"]["export_long_term"]
+    )
+    assert payload["form_1099_tax_year"] == 2026
+    assert payload["same_year_compare"] is True
+    assert "previous-year supplement" not in packet_plain_text(payload)
 
 
 def test_more_than_six_account_1099s_is_rejected(monkeypatch):

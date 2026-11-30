@@ -96,6 +96,9 @@ UNKNOWN_1099_YEAR_COPY = (
     "1099 tax year could not be determined; shown as a supplement — "
     "not a previous-year mismatch and not a same-year compare."
 )
+PREVIOUS_YEAR_SUPPLEMENT_COPY = (
+    "1099 tax year does not match this export; shown as a previous-year supplement."
+)
 COMPARE_BROKER_HEADER = "Broker 1099 (settlement date)"
 COMPARE_EXPORT_HEADER = "This export (trade date)"
 COMPARE_GAP_COPY = (
@@ -458,6 +461,93 @@ def _sum_account_field(rows: list[dict[str, Any]], key: str) -> float:
     return round(sum(_as_float(row.get(key)) for row in rows), 2)
 
 
+def _form_year_from_rows(
+    rows: list[dict[str, Any]],
+    fallback: int | None,
+) -> int | None:
+    years = {
+        year
+        for row in rows
+        if (year := _as_int(row.get("form_tax_year"))) is not None
+    }
+    if len(years) == 1:
+        return next(iter(years))
+    return fallback
+
+
+def _broker_name_from_rows(rows: list[dict[str, Any]]) -> str:
+    names = {
+        str(row.get("form_broker_name") or "")
+        for row in rows
+        if row.get("form_broker_name")
+    }
+    if len(names) == 1:
+        return next(iter(names))
+    return ""
+
+
+def _account_comparison(
+    rows: list[dict[str, Any]],
+    supplemental: dict[str, Any] | None,
+    analysis_tax_year: int | None,
+) -> dict[str, Any] | None:
+    """1099 compare taken from the dashboard's account rows.
+
+    None means there is no per-account view, so the single supplemental 1099
+    stays the source. Rows win even when that single file is also present.
+    """
+    if not rows:
+        return None
+    taxable = [row for row in rows if row.get("kind") == "taxable"]
+    covered = [row for row in taxable if row.get("broker_wash") is not None]
+    combined = next((row for row in rows if row.get("kind") == "combined"), None)
+    source = list(covered)
+    if not source and combined is not None and combined.get("broker_wash") is not None:
+        source = [combined]
+    coverage_note = ""
+    if covered and len(covered) < len(taxable) and combined is not None:
+        coverage_note = str(combined.get("note") or "")
+    notes: list[str] = []
+    if not source:
+        for row in rows:
+            if row.get("kind") == "ira":
+                continue
+            note = str(row.get("note") or "").strip()
+            if note and note not in notes:
+                notes.append(note)
+    export_rows = source or taxable
+    form_year = _form_year_from_rows(source, analysis_tax_year) if source else None
+    legacy_year = _as_int((supplemental or {}).get("tax_year"))
+    prior_year = bool(
+        source
+        and legacy_year is not None
+        and legacy_year != analysis_tax_year
+        and legacy_year != form_year
+    )
+    return {
+        "form_applied": bool(source),
+        "form_1099_tax_year": form_year,
+        "same_year": is_same_year_1099_compare(form_year, analysis_tax_year),
+        "unknown_year": False,
+        "broker_name": _broker_name_from_rows(source),
+        "short_term_proceeds": _sum_account_field(source, "broker_short_term_proceeds"),
+        "long_term_proceeds": _sum_account_field(source, "broker_long_term_proceeds"),
+        "short_term_net": _sum_account_field(source, "broker_short_term"),
+        "long_term_net": _sum_account_field(source, "broker_long_term"),
+        "short_term_wash": _sum_account_field(source, "broker_short_term_wash"),
+        "long_term_wash": _sum_account_field(source, "broker_long_term_wash"),
+        "wash_1099": _sum_account_field(source, "broker_wash"),
+        "export_totals": {
+            "short_term_net": _sum_account_field(export_rows, "export_short_term"),
+            "long_term_net": _sum_account_field(export_rows, "export_long_term"),
+            "wash_sale_disallowed": _sum_account_field(export_rows, "export_wash"),
+        },
+        "coverage_note": coverage_note,
+        "account_notes": notes,
+        "prior_year_supplement": prior_year,
+    }
+
+
 def build_packet_payload(
     analysis: dict[str, Any],
     *,
@@ -489,31 +579,30 @@ def build_packet_payload(
         (supplemental or {}).get("long_term_wash_sale_disallowed")
     )
     form_applied = bool(supplemental)
-    if not supplemental and compares:
-        # Per-account PDFs only. Score the accounts that have a 1099, not the
-        # whole book against a form that was never uploaded as one file.
-        form_applied = True
-        years = {
-            _as_int(row.get("form_tax_year"))
-            for row in compares
-            if _as_int(row.get("form_tax_year")) is not None
-        }
-        form_1099_tax_year = next(iter(years)) if len(years) == 1 else analysis_tax_year
-        same_year = is_same_year_1099_compare(form_1099_tax_year, analysis_tax_year)
-        names = {
-            str(row.get("form_broker_name") or "")
-            for row in compares
-            if row.get("form_broker_name")
-        }
-        broker_name = next(iter(names)) if len(names) == 1 else ""
-        short_term_net = _sum_account_field(compares, "broker_short_term")
-        long_term_net = _sum_account_field(compares, "broker_long_term")
-        wash_1099 = _sum_account_field(compares, "broker_wash")
-        export_totals = {
-            "short_term_net": _sum_account_field(compares, "export_short_term"),
-            "long_term_net": _sum_account_field(compares, "export_long_term"),
-            "wash_sale_disallowed": _sum_account_field(compares, "export_wash"),
-        }
+    coverage_note = ""
+    account_notes: list[str] = []
+    prior_year_supplement = False
+    account_view = _account_comparison(account_rows, supplemental, analysis_tax_year)
+    if account_view is not None:
+        # Per-account rows are the dashboard's source. A leftover single 1099
+        # does not replace them, including when it is a prior year or covers
+        # only one of the accounts.
+        form_applied = account_view["form_applied"]
+        form_1099_tax_year = account_view["form_1099_tax_year"]
+        same_year = account_view["same_year"]
+        unknown_year = account_view["unknown_year"]
+        broker_name = account_view["broker_name"]
+        st_proceeds = account_view["short_term_proceeds"]
+        lt_proceeds = account_view["long_term_proceeds"]
+        short_term_net = account_view["short_term_net"]
+        long_term_net = account_view["long_term_net"]
+        short_term_wash = account_view["short_term_wash"]
+        long_term_wash = account_view["long_term_wash"]
+        wash_1099 = account_view["wash_1099"]
+        export_totals = account_view["export_totals"]
+        coverage_note = account_view["coverage_note"]
+        account_notes = account_view["account_notes"]
+        prior_year_supplement = account_view["prior_year_supplement"]
     lot_report = _lot_match_payload(analysis.get("lot_match_report"))
     harvest = harvest_opportunities(analysis)
     return {
@@ -534,6 +623,9 @@ def build_packet_payload(
         "short_term_wash_sale_disallowed": short_term_wash,
         "long_term_wash_sale_disallowed": long_term_wash,
         "account_compares": compares,
+        "coverage_note": coverage_note,
+        "account_notes": account_notes,
+        "prior_year_supplement": prior_year_supplement,
         "wash_sale_disallowed_1099": wash_1099,
         "export_short_term_net": export_totals["short_term_net"],
         "export_long_term_net": export_totals["long_term_net"],
@@ -813,8 +905,18 @@ def packet_plain_text(payload: dict[str, Any]) -> str:
             f"{_money(payload.get('wash_sale_disallowed_1099') or 0)}"
         )
         lines.extend(_account_compare_lines(payload))
+        if payload.get("coverage_note"):
+            lines.append(str(payload["coverage_note"]))
     else:
-        lines.append("No supplemental 1099 was applied to this analysis.")
+        notes = [
+            str(note)
+            for note in (payload.get("account_notes") or [])
+            if str(note).strip()
+        ]
+        if notes:
+            lines.extend(notes)
+        else:
+            lines.append("No supplemental 1099 was applied to this analysis.")
 
     analysis_year = payload.get("analysis_tax_year")
     if analysis_year is not None:
@@ -827,9 +929,9 @@ def packet_plain_text(payload: dict[str, Any]) -> str:
     ):
         lines.append(UNKNOWN_1099_YEAR_COPY)
     elif payload.get("form_1099_applied"):
-        lines.append(
-            "1099 tax year does not match this export; shown as a previous-year supplement."
-        )
+        lines.append(PREVIOUS_YEAR_SUPPLEMENT_COPY)
+    if payload.get("same_year_compare") and payload.get("prior_year_supplement"):
+        lines.append(PREVIOUS_YEAR_SUPPLEMENT_COPY)
 
     lines.append(WASH_EVENTS_TITLE + ":")
     lots = payload.get("csv_wash_sale_lots") or []
@@ -907,6 +1009,7 @@ def same_year_compare_plain_text(payload: dict[str, Any]) -> str:
             "",
             COMPARE_GAP_COPY,
             *_account_compare_lines(payload),
+            *([str(payload["coverage_note"])] if payload.get("coverage_note") else []),
         ]
     )
 
