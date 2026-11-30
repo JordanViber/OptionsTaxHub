@@ -247,12 +247,14 @@ function crossAccountChains(
 function AccountReconcileView({
   rows,
   summary,
+  analysisTaxYear,
   lotMatchReport,
   locked,
   chains,
 }: Readonly<{
   rows: AccountReconcile[];
   summary: Supplemental1099Summary | null;
+  analysisTaxYear: number | null;
   lotMatchReport: LotMatchReport | null;
   locked: boolean;
   chains: WashSaleChain[];
@@ -300,6 +302,7 @@ function AccountReconcileView({
             lotMatchReport={selected.kind === "combined" ? lotMatchReport : null}
             locked={locked}
             summary={summary}
+            analysisTaxYear={analysisTaxYear}
           />
         )}
         {crossed.map((chain) => (
@@ -334,16 +337,24 @@ function AccountTotals({
   lotMatchReport,
   locked,
   summary,
+  analysisTaxYear,
 }: Readonly<{
   row: AccountReconcile;
   lotMatchReport: LotMatchReport | null;
   locked: boolean;
   summary: Supplemental1099Summary | null;
+  analysisTaxYear: number | null;
 }>) {
   const status = reconcileStatusLabel(row.status);
+  const sameYear = isSameYear1099Compare(summary?.tax_year, analysisTaxYear);
   return (
     <Stack spacing={1.25}>
-      {summary && row.status !== "no_1099" ? (
+      {row.note ? (
+        <Typography variant="body2" data-testid="account-reconcile-note">
+          {row.note}
+        </Typography>
+      ) : null}
+      {summary && sameYear && row.status !== "no_1099" ? (
         <Typography variant="body2">
           Using {summary.broker_name || "broker"} 1099 PDF for tax year{" "}
           {summary.tax_year ?? "unknown"} — same year as this export.
@@ -369,7 +380,7 @@ function AccountTotals({
             </Typography>
             <Typography variant="body2">No 1099</Typography>
           </Box>
-        ) : (
+        ) : row.status ? (
           <TotalsColumn
             title={SUPPLEMENTAL_1099_BROKER_COLUMN}
             testId="1099-broker-column"
@@ -377,7 +388,7 @@ function AccountTotals({
             longTerm={row.broker_long_term ?? 0}
             washSale={row.broker_wash ?? 0}
           />
-        )}
+        ) : null}
         <TotalsColumn
           title={SUPPLEMENTAL_1099_EXPORT_COLUMN}
           testId="1099-export-column"
@@ -467,6 +478,7 @@ export default function Supplemental1099InsightsPanel({
       <AccountReconcileView
         rows={accountReconciles}
         summary={summary}
+        analysisTaxYear={analysisTaxYear}
         lotMatchReport={lotMatchReport}
         locked={locked}
         chains={chains}

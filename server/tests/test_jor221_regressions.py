@@ -11,12 +11,21 @@ from fastapi.testclient import TestClient
 
 import main
 from account_reconcile import build_account_reconciles
-from code_w import CODE_W_MAY, CODE_W_PERMANENT, CODE_W_UNREPORTED, packet_code_w_lines
+from code_w import (
+    CODE_W_MAY,
+    CODE_W_PERMANENT,
+    CODE_W_UNREPORTED,
+    code_w_line,
+    needs_code_w,
+    packet_code_w_lines,
+)
 from cross_account_wash import build_cross_account_chains
 from csv_parser import RealizedEvent, parse_labeled_exports
 from ledger import SAMPLE_FIXTURE_PRICES
 from models import (
     AssetType,
+    LotMatchReport,
+    LotMatchRow,
     Supplemental1099Summary,
     TransCode,
     Transaction,
@@ -290,6 +299,188 @@ def test_two_accounts_keep_cross_account_loss_out_of_the_wash_column():
     assert by_key["individual"].export_wash == pytest.approx(100)
     assert by_key["ira_traditional"].note == "IRAs don't get a 1099-B"
     assert by_key["combined"].export_wash == pytest.approx(100)
+
+
+def _summary(**overrides) -> Supplemental1099Summary:
+    values = dict(
+        source_filename="1099.pdf",
+        broker_name="Robinhood",
+        tax_year=2026,
+        short_term_net_gain=0,
+        long_term_net_gain=0,
+        short_term_wash_sale_disallowed=100,
+        long_term_wash_sale_disallowed=0,
+    )
+    values.update(overrides)
+    return Supplemental1099Summary(**values)
+
+
+def test_previous_year_1099_is_a_supplement_not_a_compare():
+    summary = _summary(tax_year=2024)
+    rows = build_account_reconciles(
+        ["individual", "ira_traditional"],
+        [],
+        [],
+        2026,
+        summary,
+    )
+    by_key = {row.key: row for row in rows}
+    assert by_key["individual"].status is None
+    assert by_key["individual"].broker_wash is None
+    assert "previous-year supplement" in by_key["individual"].note
+    assert by_key["combined"].status is None
+    assert "previous-year supplement" in by_key["combined"].note
+    split = build_account_reconciles(
+        ["individual", "other"],
+        [],
+        [],
+        2026,
+        summary,
+    )
+    split_by_key = {row.key: row for row in split}
+    assert split_by_key["individual"].status == "no_1099"
+    assert split_by_key["combined"].broker_wash is None
+    assert "previous-year supplement" in split_by_key["combined"].note
+
+
+def test_csv_only_rows_do_not_claim_the_other_account():
+    report = LotMatchReport(
+        matched=[
+            LotMatchRow(
+                status="matched",
+                symbol="QQQ",
+                quantity=4,
+                export_trade_date=date(2026, 2, 10),
+            )
+        ],
+        unmatched=[
+            LotMatchRow(
+                status="csv_only",
+                symbol="AMD",
+                quantity=1,
+                export_trade_date=date(2026, 3, 1),
+            )
+        ],
+    )
+    events = [
+        RealizedEvent(
+            sale_date=date(2026, 2, 10),
+            symbol="QQQ",
+            quantity=4,
+            cost_basis=100,
+            sale_proceeds=100,
+            pnl=0,
+            is_long_term=False,
+            account_label="individual",
+        ),
+        RealizedEvent(
+            sale_date=date(2026, 3, 1),
+            symbol="AMD",
+            quantity=1,
+            cost_basis=100,
+            sale_proceeds=100,
+            pnl=0,
+            is_long_term=False,
+            account_label="other",
+        ),
+    ]
+    rows = build_account_reconciles(
+        ["individual", "other"],
+        events,
+        [],
+        2026,
+        _summary(),
+        lot_match_report=report,
+    )
+    by_key = {row.key: row for row in rows}
+    assert by_key["individual"].broker_wash == pytest.approx(100)
+    assert by_key["other"].status == "no_1099"
+    assert by_key["other"].broker_wash is None
+
+
+def test_legacy_pdf_is_not_copied_onto_a_leftover_account():
+    rows = build_account_reconciles(
+        ["individual", "other"],
+        [],
+        [],
+        2026,
+        _summary(short_term_wash_sale_disallowed=300),
+        {"individual": _summary(short_term_wash_sale_disallowed=100)},
+    )
+    by_key = {row.key: row for row in rows}
+    assert by_key["individual"].broker_wash == pytest.approx(100)
+    assert by_key["other"].status == "no_1099"
+    assert by_key["combined"].broker_wash == pytest.approx(100)
+
+
+def test_incomplete_1099_compare_is_not_code_w():
+    chain = {
+        "reconcile_status": "not_compared",
+        "hops": [
+            {
+                "reconcile_status": "not_compared",
+                "not_compared_reason": "no_1099",
+            }
+        ],
+    }
+    assert needs_code_w(chain) is False
+    assert code_w_line(chain) == ""
+
+
+def test_account_1099_does_not_replace_the_csv_name(monkeypatch):
+    _stub_prices(monkeypatch)
+    seen: dict[str, str] = {}
+
+    def capture(_user_id, name, _summary, _result):
+        seen["name"] = name
+        return False
+
+    monkeypatch.setattr("main._save_history_best_effort", capture)
+    captured: dict[str, object] = {}
+    real_build = main.build_wash_sale_chains
+
+    def spy_build(**kwargs):
+        captured["supplemental"] = kwargs.get("supplemental")
+        return real_build(**kwargs)
+
+    monkeypatch.setattr("main.build_wash_sale_chains", spy_build)
+    _analyze(
+        [
+            ("file", ("book.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
+            ("extra_files", ("ira.csv", SAMPLE_IRA.read_bytes(), "text/csv")),
+            ("account_labels", (None, "individual")),
+            ("account_labels", (None, "ira_traditional")),
+            (
+                "account_1099s",
+                ("form-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+            ("account_1099_labels", (None, "individual")),
+        ]
+    )
+    assert seen["name"] == "book.csv"
+    supplemental = captured["supplemental"]
+    assert supplemental is not None
+    assert supplemental.tax_year == 2026
+
+
+def test_more_than_six_account_1099s_is_rejected(monkeypatch):
+    _stub_prices(monkeypatch)
+    main.reset_guest_analyze_quota()
+    client = TestClient(main.app)
+    files = [
+        ("file", ("book.csv", b"symbol,quantity\nAMD,1\n", "text/csv")),
+    ]
+    for index in range(7):
+        files.append(
+            (
+                "account_1099s",
+                (f"form-{index}.pdf", b"%PDF-1.4", "application/pdf"),
+            )
+        )
+        files.append(("account_1099_labels", (None, "individual")))
+    response = client.post("/api/portfolio/analyze?tax_year=2026", files=files)
+    assert response.status_code == 400
+    assert "6" in response.text
 
 
 def test_packet_includes_code_w_rows_and_skips_an_empty_book():

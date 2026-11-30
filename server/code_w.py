@@ -34,7 +34,7 @@ def _hops(chain: Any) -> list[Any]:
 
 
 def needs_code_w(chain: Any) -> bool:
-    """True when the 1099 did not report this wash (cross-account or no 1099)."""
+    """True when a compared 1099 left this wash off the form."""
     if _get(chain, "cross_account"):
         return True
     if _get(chain, "reconcile_status") == "not_on_1099":
@@ -43,8 +43,6 @@ def needs_code_w(chain: Any) -> bool:
         if _get(hop, "cross_account"):
             return True
         if _get(hop, "reconcile_status") == "not_on_1099":
-            return True
-        if _get(hop, "not_compared_reason") == "no_1099":
             return True
     return False
 

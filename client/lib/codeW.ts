@@ -20,10 +20,7 @@ export function chainNeedsCodeW(chain: WashSaleChain): boolean {
   if (chain.cross_account) return true;
   if (chain.reconcile_status === "not_on_1099") return true;
   return hops(chain).some(
-    (hop) =>
-      hop.cross_account ||
-      hop.reconcile_status === "not_on_1099" ||
-      hop.not_compared_reason === "no_1099",
+    (hop) => hop.cross_account || hop.reconcile_status === "not_on_1099",
   );
 }
 

@@ -15,11 +15,14 @@ from models import (
     Supplemental1099Summary,
     WashSaleFlag,
 )
-from year_close_packet import export_realized_totals
+from year_close_packet import UNKNOWN_1099_YEAR_COPY, export_realized_totals
 
 _QTY_EPS = 1e-4
 _CENTS = 0.02
 _IRA_NOTE = "IRAs don't get a 1099-B"
+_PREVIOUS_YEAR_NOTE = (
+    "1099 tax year does not match this export; shown as a previous-year supplement."
+)
 
 
 def _broker_tuple(
@@ -99,13 +102,33 @@ def _status(
     return "gap"
 
 
+def _comparable(
+    summary: Supplemental1099Summary | None,
+    tax_year: int,
+) -> Supplemental1099Summary | None:
+    if summary is None or summary.tax_year != tax_year:
+        return None
+    return summary
+
+
+def _supplement_note(
+    summary: Supplemental1099Summary | None,
+    tax_year: int,
+) -> str:
+    if summary is None or summary.tax_year == tax_year:
+        return ""
+    if summary.tax_year is None:
+        return UNKNOWN_1099_YEAR_COPY
+    return _PREVIOUS_YEAR_NOTE
+
+
 def _accounts_touched(
     report: LotMatchReport | None,
     events: list[RealizedEvent],
 ) -> set[str]:
     if report is None:
         return set()
-    rows = list(report.matched) + list(report.gap) + list(report.unmatched)
+    rows = list(report.matched) + list(report.gap)
     found: set[str] = set()
     for row in rows:
         if row.export_trade_date is None:
@@ -130,24 +153,28 @@ def _assign_summaries(
     labeled: dict[str, Supplemental1099Summary],
     report: LotMatchReport | None,
     events: list[RealizedEvent],
+    tax_year: int,
 ) -> dict[str, Supplemental1099Summary]:
-    assigned = dict(labeled)
-    if legacy is None:
+    assigned = {
+        label: summary
+        for label, summary in labeled.items()
+        if _comparable(summary, tax_year) is not None
+    }
+    comparable_legacy = _comparable(legacy, tax_year)
+    if comparable_legacy is None:
         return assigned
     taxable = [label for label in order if not is_ira_account(label)]
-    open_taxable = [label for label in taxable if label not in assigned]
-    if not open_taxable:
+    if len(taxable) == 1 and taxable[0] not in assigned:
+        assigned[taxable[0]] = comparable_legacy
         return assigned
+    open_taxable = [label for label in taxable if label not in assigned]
     touched = [
         label
         for label in open_taxable
         if label in _accounts_touched(report, events)
     ]
     if len(touched) == 1:
-        assigned[touched[0]] = legacy
-        return assigned
-    if len(open_taxable) == 1:
-        assigned[open_taxable[0]] = legacy
+        assigned[touched[0]] = comparable_legacy
     return assigned
 
 
@@ -162,7 +189,7 @@ def _row(
     note: str = "",
 ) -> AccountReconcile:
     status = None
-    if kind != "ira" and export is not None:
+    if kind != "ira" and export is not None and not (broker is None and note):
         status = _status(broker, export)
     broker_values = broker if status != "no_1099" else None
     export_values = None if kind == "ira" else export
@@ -202,18 +229,32 @@ def build_account_reconciles(
     taxable = [label for label in seen if not is_ira_account(label)]
     iras = [label for label in seen if is_ira_account(label)]
     order = taxable + iras
+    labeled = labeled_1099s or {}
     assigned = _assign_summaries(
         order,
         legacy_1099,
-        labeled_1099s or {},
+        labeled,
         lot_match_report,
         realized_events,
+        tax_year,
     )
     taxable_summaries = [assigned[label] for label in taxable if label in assigned]
+    comparable_legacy = _comparable(legacy_1099, tax_year)
     if taxable_summaries:
         combined_broker = _sum_brokers(taxable_summaries)
     else:
-        combined_broker = _broker_tuple(legacy_1099)
+        combined_broker = _broker_tuple(comparable_legacy)
+    combined_note = ""
+    if combined_broker is None:
+        sources: list[Supplemental1099Summary] = []
+        if legacy_1099 is not None:
+            sources.append(legacy_1099)
+        sources.extend(labeled.values())
+        if not any(_comparable(source, tax_year) for source in sources):
+            for source in sources:
+                combined_note = _supplement_note(source, tax_year)
+                if combined_note:
+                    break
     taxable_flags = [
         flag
         for flag in wash_flags
@@ -228,6 +269,7 @@ def build_account_reconciles(
             kind="combined",
             broker=combined_broker,
             export=combined_export,
+            note=combined_note,
         )
     ]
     for label in order:
@@ -255,6 +297,10 @@ def build_account_reconciles(
             for flag in wash_flags
             if (getattr(flag, "account_label", None) or "") == label
         ]
+        raw = labeled.get(label)
+        if raw is None and len(taxable) == 1:
+            raw = legacy_1099
+        note = "" if label in assigned else _supplement_note(raw, tax_year)
         rows.append(
             _row(
                 key=label,
@@ -263,6 +309,7 @@ def build_account_reconciles(
                 kind="taxable",
                 broker=_broker_tuple(assigned.get(label)),
                 export=_export_tuple(account_events, account_flags, tax_year),
+                note=note,
             )
         )
     return rows

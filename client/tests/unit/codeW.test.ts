@@ -22,6 +22,33 @@ describe("code W copy", () => {
     expect(line).toContain("This may apply, ask a tax pro.");
   });
 
+  it("leaves an incomplete compare off Form 8949", () => {
+    const line = codeWLine(
+      chain({
+        reconcile_status: "not_compared",
+        hops: [
+          {
+            hop_id: "h",
+            hop_index: 0,
+            symbol: "QQQ",
+            asset_type: "stock",
+            sale_date: "2026-02-10",
+            sale_quantity: 1,
+            proceeds: 0,
+            cost_basis: 0,
+            loss: 10,
+            replacement_buys: [],
+            disallowed_loss: 10,
+            plain_english: "plain",
+            reconcile_status: "not_compared",
+            not_compared_reason: "no_1099",
+          },
+        ],
+      }),
+    );
+    expect(line).toBe("");
+  });
+
   it("says the broker already applied a reported wash", () => {
     const line = codeWLine(chain({ reconcile_status: "matches" }));
     expect(line).toContain("Your broker already applied this wash.");

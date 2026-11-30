@@ -1503,6 +1503,14 @@ async def _read_account_1099s(
     labels = _form_str_list(raw_labels)
     if not named and not labels:
         return []
+    if len(named) > _MAX_ACCOUNT_EXPORTS:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Add at most 6 account 1099 PDFs in one analysis.",
+                "errors": [],
+            },
+        )
     if len(named) != len(labels):
         raise HTTPException(
             status_code=400,
@@ -1559,6 +1567,37 @@ def _summary_from_pdf_bytes(
     if _is_empty_supplemental_summary(summary):
         return None, "Supplemental 1099 PDF could not be parsed and was ignored for this analysis."
     return summary, None
+
+
+def _merged_same_year_1099(
+    summaries: list[Supplemental1099Summary],
+    tax_year: int,
+) -> Supplemental1099Summary | None:
+    """Lots from per-account PDFs for this tax year, when no legacy PDF was sent."""
+    same_year = [summary for summary in summaries if summary.tax_year == tax_year]
+    if not same_year:
+        return None
+    if len(same_year) == 1:
+        return same_year[0]
+    lots = [lot for summary in same_year for lot in summary.lots]
+    return Supplemental1099Summary(
+        source_filename=same_year[0].source_filename,
+        broker_name=same_year[0].broker_name,
+        tax_year=tax_year,
+        short_term_proceeds=sum(summary.short_term_proceeds for summary in same_year),
+        short_term_cost_basis=sum(summary.short_term_cost_basis for summary in same_year),
+        short_term_wash_sale_disallowed=sum(
+            summary.short_term_wash_sale_disallowed for summary in same_year
+        ),
+        short_term_net_gain=sum(summary.short_term_net_gain for summary in same_year),
+        long_term_proceeds=sum(summary.long_term_proceeds for summary in same_year),
+        long_term_cost_basis=sum(summary.long_term_cost_basis for summary in same_year),
+        long_term_wash_sale_disallowed=sum(
+            summary.long_term_wash_sale_disallowed for summary in same_year
+        ),
+        long_term_net_gain=sum(summary.long_term_net_gain for summary in same_year),
+        lots=lots,
+    )
 
 
 def _normalize_merge_mode(value: object) -> str:
@@ -2055,10 +2094,10 @@ async def _run_portfolio_analysis(
     )
     all_warnings.extend(supplemental_1099_warnings)
     labeled_1099s: dict[str, Supplemental1099Summary] = {}
-    for data, filename, label in account_1099_parts or []:
+    for data, pdf_name, label in account_1099_parts or []:
         summary, warning = _summary_from_pdf_bytes(
             data,
-            filename,
+            pdf_name,
             {lot.symbol for lot in tax_lots},
             tax_profile.tax_year or 2026,
         )
@@ -2149,18 +2188,22 @@ async def _run_portfolio_analysis(
         summary.activity_transaction_count = activity_book.transaction_count
 
     lot_match_report = None
-    if supplemental_1099_summary is not None:
+    chain_summary = supplemental_1099_summary or _merged_same_year_1099(
+        list(labeled_1099s.values()),
+        tax_profile.tax_year or 2026,
+    )
+    if chain_summary is not None:
         lot_match_report = match_1099b_lots(
-            supplemental_1099_summary.lots,
+            chain_summary.lots,
             realized_events,
-            form_1099_tax_year=supplemental_1099_summary.tax_year,
+            form_1099_tax_year=chain_summary.tax_year,
             analysis_tax_year=tax_profile.tax_year,
-            short_term_proceeds=supplemental_1099_summary.short_term_proceeds,
-            long_term_proceeds=supplemental_1099_summary.long_term_proceeds,
-            short_term_cost_basis=supplemental_1099_summary.short_term_cost_basis,
-            long_term_cost_basis=supplemental_1099_summary.long_term_cost_basis,
-            short_term_wash=supplemental_1099_summary.short_term_wash_sale_disallowed,
-            long_term_wash=supplemental_1099_summary.long_term_wash_sale_disallowed,
+            short_term_proceeds=chain_summary.short_term_proceeds,
+            long_term_proceeds=chain_summary.long_term_proceeds,
+            short_term_cost_basis=chain_summary.short_term_cost_basis,
+            long_term_cost_basis=chain_summary.long_term_cost_basis,
+            short_term_wash=chain_summary.short_term_wash_sale_disallowed,
+            long_term_wash=chain_summary.long_term_wash_sale_disallowed,
         )
         if lot_match_report is not None and not lot_match_report.totals_ok:
             all_warnings.append(
@@ -2174,7 +2217,7 @@ async def _run_portfolio_analysis(
         wash_sale_flags=wash_sale_flags,
         realized_events=realized_events,
         tax_lots=tax_lots,
-        supplemental=supplemental_1099_summary,
+        supplemental=chain_summary,
         lot_match_report=lot_match_report,
         tax_year=tax_profile.tax_year,
     )
