@@ -2287,6 +2287,7 @@ async def _run_portfolio_analysis(
             tax_profile.tax_year,
             all_warnings,
         )
+        lot_match_report = covered_report
         covered_chains = build_wash_sale_chains(
             transactions=_rows_for_accounts(transactions, covered),
             wash_sale_flags=_rows_for_accounts(wash_sale_flags, covered),

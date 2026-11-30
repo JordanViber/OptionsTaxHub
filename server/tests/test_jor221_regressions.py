@@ -481,7 +481,7 @@ def test_partial_account_1099_does_not_call_the_other_book_unreported(monkeypatc
         return chains
 
     monkeypatch.setattr("main.build_wash_sale_chains", spy_build)
-    _analyze(
+    body = _analyze(
         [
             ("file", ("book.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
             ("extra_files", ("other.csv", _OTHER_WASH, "text/csv")),
@@ -500,6 +500,13 @@ def test_partial_account_1099_does_not_call_the_other_book_unreported(monkeypatc
     assert all(chain.reconcile_status != "not_on_1099" for chain in sofi)
     assert all(needs_code_w(chain) is False for chain in sofi)
     assert any(chain.reconcile_status == "matches" for chain in amd)
+    report = body["lot_match_report"]
+    assert report is not None
+    assert (
+        report["matched_count"] + report["gap_count"] + report["unmatched_count"]
+    ) >= 1
+    listed = report["matched"] + report["gap"] + report["unmatched"]
+    assert all(row.get("symbol") != "SOFI" for row in listed)
 
 
 def test_more_than_six_account_1099s_is_rejected(monkeypatch):
