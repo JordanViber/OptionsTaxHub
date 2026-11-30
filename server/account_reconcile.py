@@ -201,17 +201,21 @@ def _assign_summaries(
     if comparable_legacy is None:
         return assigned
     taxable = [label for label in order if not is_ira_account(label)]
-    if len(taxable) == 1 and taxable[0] not in assigned:
-        assigned[taxable[0]] = comparable_legacy
-        return assigned
-    open_taxable = [label for label in taxable if label not in assigned]
+    # Match against every taxable account first. Dropping covered accounts
+    # before this check hides their sales and makes the leftover account
+    # look like the only match.
     touched = [
         label
-        for label in open_taxable
+        for label in taxable
         if label in _accounts_touched(report, events)
     ]
-    if len(touched) == 1:
+    if len(touched) == 1 and touched[0] not in assigned:
         assigned[touched[0]] = comparable_legacy
+        return assigned
+    if touched:
+        return assigned
+    if len(taxable) == 1 and taxable[0] not in assigned:
+        assigned[taxable[0]] = comparable_legacy
     return assigned
 
 

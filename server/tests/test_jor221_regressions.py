@@ -407,6 +407,166 @@ def test_csv_only_rows_do_not_claim_the_other_account():
     assert by_key["other"].broker_wash is None
 
 
+def _sale(label: str, pnl: float, symbol: str = "AAPL") -> RealizedEvent:
+    return RealizedEvent(
+        sale_date=date(2026, 3, 2),
+        symbol=symbol,
+        quantity=10,
+        cost_basis=1000,
+        sale_proceeds=1000 + pnl,
+        pnl=pnl,
+        is_long_term=False,
+        account_label=label,
+    )
+
+
+def _matched(symbol: str) -> LotMatchReport:
+    return LotMatchReport(
+        matched=[
+            LotMatchRow(
+                status="matched",
+                symbol=symbol,
+                quantity=10,
+                export_trade_date=date(2026, 3, 2),
+            )
+        ]
+    )
+
+
+def _reconcile(events, legacy, labeled=None, report=None):
+    return build_account_reconciles(
+        ["individual", "other"],
+        events,
+        [],
+        2026,
+        legacy,
+        labeled,
+        report,
+    )
+
+
+def _packet_for(rows, legacy):
+    return build_packet_payload(
+        {
+            "account_reconciles": [row.model_dump() for row in rows],
+            "tax_profile": {"tax_year": 2026},
+            "supplemental_1099": legacy.model_dump(),
+            "summary": {"realized_summary": {"net_st": 0, "net_lt": 0}},
+            "wash_sale_flags": [],
+        }
+    )
+
+
+def test_general_slot_1099_assigns_only_the_one_uncovered_account():
+    legacy = _summary(short_term_net_gain=-100, short_term_wash_sale_disallowed=0)
+    other_pdf = _summary(short_term_net_gain=-40, short_term_wash_sale_disallowed=0)
+    rows = _reconcile(
+        [_sale("individual", -100), _sale("other", -40, "SOFI")],
+        legacy,
+        {"other": other_pdf},
+        _matched("AAPL"),
+    )
+    by_key = {row.key: row for row in rows}
+    assert by_key["individual"].status == "matches"
+    assert by_key["individual"].broker_short_term == pytest.approx(-100)
+    assert by_key["individual"].form_broker_name == "Robinhood"
+    assert by_key["other"].status == "matches"
+    assert by_key["other"].broker_short_term == pytest.approx(-40)
+    assert by_key["combined"].status == "matches"
+    assert by_key["combined"].broker_short_term == pytest.approx(-140)
+    payload = _packet_for(rows, legacy)
+    assert payload["short_term_net_gain"] == pytest.approx(-140)
+    assert payload["coverage_note"] == ""
+
+
+def test_general_slot_1099_that_duplicates_a_labeled_pdf_is_dropped():
+    form = _summary(short_term_net_gain=-100, short_term_wash_sale_disallowed=0)
+    rows = _reconcile(
+        [_sale("individual", -100), _sale("other", -200, "SOFI")],
+        form,
+        {"individual": form},
+        _matched("AAPL"),
+    )
+    by_key = {row.key: row for row in rows}
+    assert by_key["individual"].status == "matches"
+    assert by_key["individual"].broker_short_term == pytest.approx(-100)
+    assert by_key["other"].status == "no_1099"
+    assert by_key["other"].broker_short_term is None
+    assert by_key["other"].form_broker_name is None
+    assert by_key["combined"].status is None
+    assert by_key["combined"].broker_short_term is None
+    assert by_key["combined"].note == _INCOMPLETE
+    assert by_key["combined"].export_short_term == pytest.approx(-300)
+    payload = _packet_for(rows, form)
+    assert payload["short_term_net_gain"] == pytest.approx(-100)
+    assert payload["coverage_note"] == _INCOMPLETE
+    assert "other" not in {row["key"] for row in payload["account_compares"]}
+
+
+def test_ambiguous_general_slot_1099_stays_unassigned():
+    legacy = _summary(short_term_net_gain=-100, short_term_wash_sale_disallowed=0)
+    report = LotMatchReport(
+        matched=[
+            LotMatchRow(
+                status="matched",
+                symbol="AAPL",
+                quantity=10,
+                export_trade_date=date(2026, 3, 2),
+            ),
+            LotMatchRow(
+                status="matched",
+                symbol="SOFI",
+                quantity=10,
+                export_trade_date=date(2026, 3, 2),
+            ),
+        ]
+    )
+    rows = _reconcile(
+        [_sale("individual", -100), _sale("other", -50, "SOFI")],
+        legacy,
+        None,
+        report,
+    )
+    by_key = {row.key: row for row in rows}
+    assert by_key["individual"].status == "no_1099"
+    assert by_key["individual"].broker_short_term is None
+    assert by_key["other"].status == "no_1099"
+    assert by_key["other"].broker_short_term is None
+    assert by_key["combined"].broker_short_term == pytest.approx(-100)
+    assert by_key["combined"].export_short_term == pytest.approx(-150)
+    assert by_key["combined"].status == "gap"
+    payload = _packet_for(rows, legacy)
+    assert payload["account_compares"] == []
+    assert payload["short_term_net_gain"] == pytest.approx(-100)
+
+
+def test_same_1099_uploaded_twice_is_not_applied_to_the_other_account():
+    """Individual's PDF in both slots must not score Other's same-day sale."""
+    form = _summary(short_term_net_gain=-100, short_term_wash_sale_disallowed=0)
+    rows = _reconcile(
+        [_sale("individual", -100), _sale("other", -200)],
+        form,
+        {"individual": form},
+        _matched("AAPL"),
+    )
+    by_key = {row.key: row for row in rows}
+    assert by_key["individual"].status == "matches"
+    assert by_key["individual"].broker_short_term == pytest.approx(-100)
+    assert by_key["individual"].form_broker_name == "Robinhood"
+    assert by_key["other"].status == "no_1099"
+    assert by_key["other"].broker_short_term is None
+    assert by_key["other"].form_broker_name is None
+    assert by_key["combined"].status is None
+    assert by_key["combined"].broker_short_term is None
+    assert by_key["combined"].note == _INCOMPLETE
+    assert by_key["combined"].export_short_term == pytest.approx(-300)
+    payload = _packet_for(rows, form)
+    assert payload["short_term_net_gain"] == pytest.approx(-100)
+    assert payload["coverage_note"] == _INCOMPLETE
+    assert {row["key"] for row in payload["account_compares"]} == {"individual"}
+    assert "Not every taxable account" in packet_plain_text(payload)
+
+
 def test_legacy_pdf_is_not_copied_onto_a_leftover_account():
     rows = build_account_reconciles(
         ["individual", "other"],
