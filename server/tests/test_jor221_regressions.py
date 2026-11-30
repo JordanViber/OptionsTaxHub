@@ -410,7 +410,105 @@ def test_legacy_pdf_is_not_copied_onto_a_leftover_account():
     by_key = {row.key: row for row in rows}
     assert by_key["individual"].broker_wash == pytest.approx(100)
     assert by_key["other"].status == "no_1099"
-    assert by_key["combined"].broker_wash == pytest.approx(100)
+    assert by_key["combined"].status is None
+    assert by_key["combined"].broker_wash is None
+    assert "not scored" in by_key["combined"].note
+
+
+def test_code_w_follows_the_1099_wash_amount():
+    exact = {
+        "reconcile_status": "matches",
+        "hops": [{"form_1099_wash": 100, "disallowed_loss": 100}],
+    }
+    assert needs_code_w(exact) is False
+    assert "already applied" in code_w_line(exact)
+    only_on_1099 = {"reconcile_status": "on_1099_only", "hops": []}
+    assert needs_code_w(only_on_1099) is False
+    assert "already applied" in code_w_line(only_on_1099)
+
+    zero = {
+        "reconcile_status": "differs",
+        "hops": [{"form_1099_wash": 0, "disallowed_loss": 100}],
+    }
+    zero_line = code_w_line(zero)
+    assert needs_code_w(zero) is True
+    assert "The 1099 shows $0.00 of this $100.00 disallowance." in zero_line
+    assert "unreported remainder, $100.00" in zero_line
+    assert "already applied" not in zero_line
+
+    partial = {
+        "reconcile_status": "differs",
+        "hops": [{"form_1099_wash": 40, "disallowed_loss": 100}],
+    }
+    partial_line = code_w_line(partial)
+    assert needs_code_w(partial) is True
+    assert "The 1099 shows $40.00 of this $100.00 disallowance." in partial_line
+    assert "unreported remainder, $60.00" in partial_line
+    assert "already applied" not in partial_line
+
+
+def test_packet_line_omits_disallowed_when_the_amount_is_missing():
+    lines = packet_code_w_lines(
+        [
+            {
+                "symbol": "QQQ",
+                "reconcile_status": "not_on_1099",
+                "hops": [
+                    {
+                        "sale_date": "2026-02-10",
+                        "account_name": "Individual",
+                    }
+                ],
+            }
+        ]
+    )
+    assert lines[0].startswith("QQQ 2026-02-10 (Individual).")
+    assert " (Individual) disallowed" not in lines[0]
+
+
+def test_account_1099_warning_names_the_account():
+    summary, warning = main._summary_from_pdf_bytes(
+        b"not a pdf",
+        "form.pdf",
+        set(),
+        2026,
+        "individual",
+    )
+    assert summary is None
+    assert warning is not None
+    assert warning.startswith("1099-B PDF for Individual ")
+    assert "Supplemental" not in warning
+
+
+def _wash_flag(label: str) -> WashSaleFlag:
+    return WashSaleFlag(
+        symbol="AMD",
+        sale_date=date(2026, 4, 1),
+        sale_quantity=10,
+        sale_loss=100,
+        repurchase_date=date(2026, 4, 2),
+        repurchase_quantity=10,
+        disallowed_loss=100,
+        adjusted_cost_basis=0,
+        account_label=label,
+    )
+
+
+def test_combined_is_not_scored_when_a_taxable_account_has_no_1099():
+    rows = build_account_reconciles(
+        ["individual", "other"],
+        [],
+        [_wash_flag("individual"), _wash_flag("other")],
+        2026,
+        None,
+        {"individual": _summary()},
+    )
+    by_key = {row.key: row for row in rows}
+    assert by_key["individual"].broker_wash == pytest.approx(100)
+    assert by_key["other"].status == "no_1099"
+    assert by_key["combined"].status is None
+    assert by_key["combined"].broker_wash is None
+    assert "not scored" in by_key["combined"].note
 
 
 def test_incomplete_1099_compare_is_not_code_w():

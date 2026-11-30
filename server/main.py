@@ -82,7 +82,7 @@ from year_close_packet import (
     session_is_settled_packet,
     upsert_packet_payload,
 )
-from account_labels import is_ira_account, normalize_account_label
+from account_labels import account_display_name, is_ira_account, normalize_account_label
 from account_reconcile import build_account_reconciles
 from code_w import annotate_code_w
 from csv_parser import parse_csv, parse_labeled_exports, RealizedEvent, transactions_to_tax_lots
@@ -1546,14 +1546,23 @@ async def _read_account_1099s(
     return parts
 
 
+def _account_1099_warning(label: str, detail: str) -> str:
+    name = account_display_name(label) or label
+    return f"1099-B PDF for {name} {detail}"
+
+
 def _summary_from_pdf_bytes(
     data: bytes,
     filename: str,
     symbols: set[str],
     dashboard_tax_year: int,
+    account_label: str,
 ) -> tuple[Supplemental1099Summary | None, str | None]:
     if len(data) > _MAX_SUPPLEMENTAL_PDF_BYTES:
-        return None, "Supplemental 1099 PDF exceeds the 20 MB size limit and was ignored."
+        return None, _account_1099_warning(
+            account_label,
+            "exceeds the 20 MB size limit and was ignored.",
+        )
     try:
         summary = _parse_supplemental_1099_summary(
             data,
@@ -1563,9 +1572,15 @@ def _summary_from_pdf_bytes(
         )
     except Exception as exc:
         logger.warning("Failed to parse account 1099 PDF: %s", exc, exc_info=True)
-        return None, "Supplemental 1099 PDF could not be parsed and was ignored for this analysis."
+        return None, _account_1099_warning(
+            account_label,
+            "could not be parsed and was ignored for this analysis.",
+        )
     if _is_empty_supplemental_summary(summary):
-        return None, "Supplemental 1099 PDF could not be parsed and was ignored for this analysis."
+        return None, _account_1099_warning(
+            account_label,
+            "could not be parsed and was ignored for this analysis.",
+        )
     return summary, None
 
 
@@ -2177,6 +2192,7 @@ async def _run_portfolio_analysis(
             pdf_name,
             {lot.symbol for lot in tax_lots},
             tax_profile.tax_year or 2026,
+            label,
         )
         if warning:
             all_warnings.append(warning)

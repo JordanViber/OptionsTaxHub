@@ -19,7 +19,8 @@ CODE_W_PERMANENT = (
 )
 CODE_W_MAY = "This may apply, ask a tax pro."
 
-_BROKER_STATUSES = frozenset({"matches", "differs", "on_1099_only"})
+_BROKER_APPLIED = frozenset({"matches", "on_1099_only"})
+_CENTS = 0.02
 
 
 def _get(item: Any, key: str, default: Any = None) -> Any:
@@ -33,8 +34,53 @@ def _hops(chain: Any) -> list[Any]:
     return list(hops)
 
 
+def _money(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _shortfall(chain: Any) -> tuple[float, float, float] | None:
+    """1099 wash below the disallowed amount: reported, disallowed, remainder."""
+    if _get(chain, "cross_account"):
+        return None
+    if _get(chain, "reconcile_status") != "differs":
+        return None
+    reported = 0.0
+    disallowed = 0.0
+    saw_wash = False
+    for hop in _hops(chain):
+        wash = _money(_get(hop, "form_1099_wash", None))
+        if wash is None:
+            continue
+        saw_wash = True
+        reported += wash
+        loss = _money(_get(hop, "disallowed_loss", None))
+        if loss is not None:
+            disallowed += loss
+    if not saw_wash:
+        return None
+    remainder = round(disallowed - reported, 2)
+    if remainder <= _CENTS:
+        return None
+    return round(reported, 2), round(disallowed, 2), remainder
+
+
+def _shortfall_line(reported: float, disallowed: float, remainder: float) -> str:
+    return (
+        f"The 1099 shows ${reported:,.2f} of this ${disallowed:,.2f} disallowance. "
+        "Form 8949 may use code W in column (f) and the unreported remainder, "
+        f"${remainder:,.2f}, as a positive adjustment in column (g)."
+    )
+
+
 def needs_code_w(chain: Any) -> bool:
-    """True when a compared 1099 left this wash off the form."""
+    """True when a compared 1099 left some or all of this wash off the form."""
+    if _shortfall(chain) is not None:
+        return True
     if _get(chain, "cross_account"):
         return True
     if _get(chain, "reconcile_status") == "not_on_1099":
@@ -52,7 +98,7 @@ def _broker_reported(chain: Any) -> bool:
         return False
     if any(_get(hop, "cross_account") for hop in _hops(chain)):
         return False
-    return _get(chain, "reconcile_status") in _BROKER_STATUSES
+    return _get(chain, "reconcile_status") in _BROKER_APPLIED
 
 
 def _permanent(chain: Any) -> bool:
@@ -63,7 +109,10 @@ def _permanent(chain: Any) -> bool:
 
 def code_w_line(chain: Any) -> str:
     parts: list[str] = []
-    if needs_code_w(chain):
+    short = _shortfall(chain)
+    if short is not None:
+        parts.append(_shortfall_line(*short))
+    elif needs_code_w(chain):
         parts.append(CODE_W_UNREPORTED)
     elif _broker_reported(chain):
         parts.append(CODE_W_REPORTED)
@@ -107,13 +156,14 @@ def packet_code_w_lines(chains: Any) -> list[str]:
         sale = _get(hop, "sale_date") or ""
         account = _get(hop, "account_name") or ""
         amount = _get(hop, "disallowed_loss")
+        short = _shortfall(chain)
+        if short is not None:
+            amount = short[2]
         where = f"{symbol} {sale}".strip()
         if account:
             where = f"{where} ({account})"
-        try:
-            dollars = f"${float(amount):,.2f}"
-        except (TypeError, ValueError):
-            dollars = ""
-        prefix = f"{where} disallowed {dollars}".strip()
-        lines.append(f"{prefix}. {line}" if dollars else f"{prefix}. {line}")
+        parsed = _money(amount)
+        dollars = f"${parsed:,.2f}" if parsed is not None else ""
+        prefix = f"{where} disallowed {dollars}".strip() if dollars else where
+        lines.append(f"{prefix}. {line}" if prefix else line)
     return lines

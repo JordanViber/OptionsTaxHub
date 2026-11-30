@@ -20,6 +20,9 @@ from year_close_packet import UNKNOWN_1099_YEAR_COPY, export_realized_totals
 _QTY_EPS = 1e-4
 _CENTS = 0.02
 _IRA_NOTE = "IRAs don't get a 1099-B"
+_INCOMPLETE_NOTE = (
+    "Not every taxable account has a 1099 for this year, so Combined is not scored."
+)
 _PREVIOUS_YEAR_NOTE = (
     "1099 tax year does not match this export; shown as a previous-year supplement."
 )
@@ -239,13 +242,17 @@ def build_account_reconciles(
         tax_year,
     )
     taxable_summaries = [assigned[label] for label in taxable if label in assigned]
+    missing_1099 = [label for label in taxable if label not in assigned]
     comparable_legacy = _comparable(legacy_1099, tax_year)
-    if taxable_summaries:
+    combined_note = ""
+    if taxable_summaries and missing_1099:
+        combined_broker = None
+        combined_note = _INCOMPLETE_NOTE
+    elif taxable_summaries:
         combined_broker = _sum_brokers(taxable_summaries)
     else:
         combined_broker = _broker_tuple(comparable_legacy)
-    combined_note = ""
-    if combined_broker is None:
+    if combined_broker is None and not combined_note:
         sources: list[Supplemental1099Summary] = []
         if legacy_1099 is not None:
             sources.append(legacy_1099)
