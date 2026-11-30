@@ -422,6 +422,15 @@ describe("Supplemental1099InsightsPanel", () => {
         proceeds_1099: 2699,
         proceeds_export: 0,
       },
+      {
+        status: "csv_only",
+        symbol: "META",
+        quantity: 2,
+        date_sold_1099: null,
+        export_trade_date: "2026-04-02",
+        proceeds_1099: 0,
+        proceeds_export: 400,
+      },
     ],
     matched_count: 1,
     gap_count: 1,
@@ -485,10 +494,20 @@ describe("Supplemental1099InsightsPanel", () => {
 
     expect(screen.getByText("AMD")).toBeInTheDocument();
     expect(screen.getByText("NVDA")).toBeInTheDocument();
-    expect(screen.getByTestId("lot-match-row-SPX")).toHaveTextContent("1099_only");
+    expect(screen.getByTestId("lot-match-row-AMD")).toHaveTextContent("Matched");
+    expect(screen.getByTestId("lot-match-row-NVDA")).toHaveTextContent(
+      "Settlement date differs",
+    );
+    expect(screen.getByTestId("lot-match-row-SPX")).toHaveTextContent(
+      "On the 1099 only",
+    );
     expect(screen.getByTestId("lot-match-row-SPX")).toHaveTextContent("$2,699.00");
-    expect(screen.getByText("matched_settlement_gap")).toBeInTheDocument();
-    expect(screen.getByText("1099_only")).toBeInTheDocument();
+    expect(screen.getByTestId("lot-match-row-META")).toHaveTextContent(
+      "In the export only",
+    );
+    expect(screen.queryByText("matched_settlement_gap")).not.toBeInTheDocument();
+    expect(screen.queryByText("1099_only")).not.toBeInTheDocument();
+    expect(screen.queryByText("csv_only")).not.toBeInTheDocument();
     expect(
       screen.queryByText(/Pay \$49 for lot-matched 1099-B/i),
     ).not.toBeInTheDocument();

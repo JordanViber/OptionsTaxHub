@@ -29,6 +29,7 @@ from models import (
     TaxLot,
     Transaction,
     TransCode,
+    WashSaleFlag,
 )
 from wash_sale import WASH_SALE_WINDOW_DAYS
 
@@ -54,6 +55,10 @@ _PUT = re.compile(r"\bputs?\b", re.IGNORECASE)
 _CLEAN_LINE = (
     "No replacement buys found in the 30 days either side; "
     "may be clean to harvest."
+)
+_WASHED_CLEAN_LINE = (
+    "No replacement buys found in the 30 days either side. "
+    "This symbol has a wash sale in this book."
 )
 
 
@@ -146,13 +151,37 @@ def _harvested_lots(lots: list[TaxLot], as_of: date) -> list[TaxLot]:
     return list(lots)
 
 
-def _line(*, clean: bool, disallowed: float, open_loss: float) -> str:
+def _line(
+    *,
+    clean: bool,
+    disallowed: float,
+    open_loss: float,
+    washed: bool = False,
+) -> str:
+    if clean and washed:
+        return _WASHED_CLEAN_LINE
     if clean:
         return _CLEAN_LINE
     return (
         f"{_fmt_money(disallowed)} of your {_fmt_money(open_loss)} loss "
         "may be disallowed"
     )
+
+
+def _washed_symbols(flags: list[WashSaleFlag] | None) -> set[str]:
+    """Symbols that already have a wash sale in this book.
+
+    A February sale is outside the August check window, and it is still
+    this symbol's own wash.
+    """
+    found: set[str] = set()
+    for flag in flags or []:
+        if float(flag.disallowed_loss or 0) <= 0:
+            continue
+        symbol = _symbol(flag.symbol)
+        if symbol:
+            found.add(symbol)
+    return found
 
 
 def _acquisition_fill(lot: TaxLot) -> float:
@@ -756,9 +785,11 @@ def build_harvest_checks(
     transactions: list[Transaction],
     *,
     as_of: date,
+    wash_flags: list[WashSaleFlag] | None = None,
 ) -> list[HarvestCheck]:
     """One row per ticker that has an open taxable stock loss."""
     skipped = _split_symbols(transactions, as_of)
+    washed = _washed_symbols(wash_flags)
     symbols = sorted(
         {
             _symbol(lot.symbol)
@@ -812,6 +843,7 @@ def build_harvest_checks(
                     clean=clean,
                     disallowed=disallowed,
                     open_loss=open_loss,
+                    washed=symbol in washed,
                 ),
                 as_of=as_of,
             )

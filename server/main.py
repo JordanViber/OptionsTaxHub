@@ -2321,6 +2321,7 @@ async def _run_portfolio_analysis(
         tax_lots,
         transactions,
         as_of=harvest_as_of(trusted_sample),
+        wash_flags=wash_sale_flags,
     )
 
     positions = aggregate_positions(tax_lots)
