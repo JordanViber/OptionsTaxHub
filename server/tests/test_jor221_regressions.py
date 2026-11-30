@@ -607,6 +607,82 @@ def test_partial_account_1099_does_not_call_the_other_book_unreported(monkeypatc
     assert all(row.get("symbol") != "SOFI" for row in listed)
 
 
+def _books_with_both_1099s(supplemental_name: str):
+    return [
+        ("file", ("book.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
+        ("extra_files", ("other.csv", _OTHER_WASH, "text/csv")),
+        ("account_labels", (None, "individual")),
+        ("account_labels", (None, "other")),
+        (
+            "supplemental_1099",
+            (supplemental_name, SAMPLE_1099.read_bytes(), "application/pdf"),
+        ),
+        (
+            "account_1099s",
+            ("form-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+        ),
+        ("account_1099_labels", (None, "individual")),
+    ]
+
+
+def _chains_for(monkeypatch, files, build):
+    built: list = []
+
+    def spy_build(**kwargs):
+        chains = build(**kwargs)
+        built.extend(chains)
+        return chains
+
+    monkeypatch.setattr("main.build_wash_sale_chains", spy_build)
+    body = _analyze(files)
+    return body, built
+
+
+def test_labeled_1099_is_not_overridden_by_a_single_1099(monkeypatch):
+    """A single 1099 must not replace labeled PDFs during wash matching."""
+    _stub_prices(monkeypatch)
+    real_parse = main._parse_supplemental_1099_summary
+
+    def parse_prior_name(data, filename, symbols, expected_previous_year):
+        summary = real_parse(data, filename, symbols, expected_previous_year)
+        if str(filename or "").startswith("prior-"):
+            return summary.model_copy(update={"tax_year": 2025})
+        return summary
+
+    monkeypatch.setattr("main._parse_supplemental_1099_summary", parse_prior_name)
+    build = main.build_wash_sale_chains
+
+    def assert_individual_keeps_its_pdf(body, built):
+        sofi = [chain for chain in built if chain.symbol == "SOFI"]
+        amd = [chain for chain in built if chain.symbol == "AMD"]
+        assert sofi
+        assert all(chain.reconcile_status != "not_on_1099" for chain in sofi)
+        assert all(needs_code_w(chain) is False for chain in sofi)
+        assert any(chain.reconcile_status == "matches" for chain in amd)
+        by_key = {row["key"]: row for row in body["account_reconciles"]}
+        assert by_key["individual"]["broker_wash"] is not None
+        assert by_key["other"]["status"] == "no_1099"
+
+    current_body, current_built = _chains_for(
+        monkeypatch,
+        _books_with_both_1099s("form-1099.pdf"),
+        build,
+    )
+    assert_individual_keeps_its_pdf(current_body, current_built)
+
+    prior_body, prior_built = _chains_for(
+        monkeypatch,
+        _books_with_both_1099s("prior-1099.pdf"),
+        build,
+    )
+    assert_individual_keeps_its_pdf(prior_body, prior_built)
+    assert all(
+        chain.reconcile_status != "not_compared"
+        for chain in prior_built
+        if chain.symbol == "AMD"
+    )
+
+
 def test_more_than_six_account_1099s_is_rejected(monkeypatch):
     _stub_prices(monkeypatch)
     main.reset_guest_analyze_quota()

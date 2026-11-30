@@ -83,7 +83,7 @@ from year_close_packet import (
     upsert_packet_payload,
 )
 from account_labels import account_display_name, is_ira_account, normalize_account_label
-from account_reconcile import build_account_reconciles
+from account_reconcile import _assign_summaries, build_account_reconciles
 from code_w import annotate_code_w
 from csv_parser import parse_csv, parse_labeled_exports, RealizedEvent, transactions_to_tax_lots
 from lot_matcher import match_1099b_lots
@@ -1645,6 +1645,34 @@ def _rows_for_accounts(rows, labels: set[str]):
     ]
 
 
+def _per_account_1099s(
+    taxable_labels: list[str],
+    legacy: Supplemental1099Summary | None,
+    labeled: dict[str, Supplemental1099Summary],
+    events: list[RealizedEvent],
+    tax_year: int,
+    analysis_tax_year: int | None,
+) -> dict[str, Supplemental1099Summary] | None:
+    """Comparable 1099 per account when a single PDF and labeled PDFs are both present.
+
+    None keeps the single-PDF path. A labeled PDF wins for its account. The
+    single PDF covers only the account ``_assign_summaries`` maps it to.
+    """
+    if legacy is None or not labeled:
+        return None
+    probe = None
+    if legacy.tax_year == tax_year:
+        probe = _lot_match_for_summary(legacy, events, analysis_tax_year, [])
+    return _assign_summaries(
+        taxable_labels,
+        legacy,
+        labeled,
+        probe,
+        events,
+        tax_year,
+    )
+
+
 def _lot_match_for_summary(
     summary: Supplemental1099Summary | None,
     events: list[RealizedEvent],
@@ -2282,20 +2310,37 @@ async def _run_portfolio_analysis(
 
     year = tax_profile.tax_year or 2026
     taxable_labels = _taxable_upload_labels(labeled_parts)
-    covered = _covered_1099_labels(labeled_1099s, year)
-    partial = (
-        supplemental_1099_summary is None
-        and bool(covered)
-        and any(label not in covered for label in taxable_labels)
+    assigned = (
+        _per_account_1099s(
+            taxable_labels,
+            supplemental_1099_summary,
+            labeled_1099s,
+            realized_events,
+            year,
+            tax_profile.tax_year,
+        )
+        if taxable_labels
+        else None
+    )
+    if assigned is None:
+        covered = _covered_1099_labels(labeled_1099s, year)
+        covered_summaries = [
+            labeled_1099s[label] for label in taxable_labels if label in covered
+        ]
+    else:
+        covered = {label for label in taxable_labels if label in assigned}
+        covered_summaries = [
+            assigned[label] for label in taxable_labels if label in covered
+        ]
+    missing_1099 = any(label not in covered for label in taxable_labels)
+    partial = bool(covered) and missing_1099 and (
+        assigned is not None or supplemental_1099_summary is None
     )
     lot_match_report = None
     if partial:
         # A 1099 for some taxable accounts is not the whole book. Sales on
         # the accounts without one stay not_compared, not missing from Form 8949.
-        covered_summary = _merged_same_year_1099(
-            [labeled_1099s[label] for label in taxable_labels if label in covered],
-            year,
-        )
+        covered_summary = _merged_same_year_1099(covered_summaries, year)
         covered_events = _rows_for_accounts(realized_events, covered)
         covered_report = _lot_match_for_summary(
             covered_summary,
@@ -2333,10 +2378,15 @@ async def _run_portfolio_analysis(
         )
         wash_sale_chains = _unique_chain_ids(covered_chains + other_chains)
     else:
-        chain_summary = supplemental_1099_summary or _merged_same_year_1099(
-            list(labeled_1099s.values()),
-            year,
-        )
+        if assigned is None:
+            chain_summary = supplemental_1099_summary or _merged_same_year_1099(
+                list(labeled_1099s.values()),
+                year,
+            )
+        else:
+            # Labeled PDFs stay on their own accounts. The single PDF is
+            # included only when it was mapped onto an account that had none.
+            chain_summary = _merged_same_year_1099(covered_summaries, year)
         lot_match_report = _lot_match_for_summary(
             chain_summary,
             realized_events,
