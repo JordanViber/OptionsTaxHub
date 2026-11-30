@@ -1406,57 +1406,66 @@ def test_sample_plus_account_pdf_does_not_return_paid_detail(monkeypatch):
     """A free user who adds their own account 1099 is not the in-app sample."""
     _stub_prices(monkeypatch)
     monkeypatch.delenv("SEASON_UNLOCK", raising=False)
-    account_pdf = _text_pdf(
-        "\n".join(
-            [
-                "Enclosed is your 2026 Consolidated Tax Statement",
-                "Robinhood",
-                "Total Short-term 1,200.00 1,500.00 0.00 111.00 (189.00)",
-                "Total Long-term 0.00 0.00 0.00 0.00 0.00",
-                (
-                    "AMD 10 sh sold 07/15/2026 settled 07/17/2026 "
-                    "proceeds 1,200.00 cost 1,500.00 wash 111.00"
-                ),
-            ]
+    # A signed-in user stores chains on the durable snapshot, not this payload.
+    previous_user = main.app.dependency_overrides.get(get_optional_user)
+    main.app.dependency_overrides[get_optional_user] = lambda: None
+    try:
+        account_pdf = _text_pdf(
+            "\n".join(
+                [
+                    "Enclosed is your 2026 Consolidated Tax Statement",
+                    "Robinhood",
+                    "Total Short-term 1,200.00 1,500.00 0.00 111.00 (189.00)",
+                    "Total Long-term 0.00 0.00 0.00 0.00 0.00",
+                    (
+                        "AMD 10 sh sold 07/15/2026 settled 07/17/2026 "
+                        "proceeds 1,200.00 cost 1,500.00 wash 111.00"
+                    ),
+                ]
+            )
         )
-    )
-    main.reset_guest_analyze_quota()
-    client = TestClient(main.app)
-    response = client.post(
-        "/api/portfolio/analyze?filing_status=single&estimated_income=75000&tax_year=2026",
-        files=[
-            ("file", ("sample-robinhood-transactions.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
-            ("account_labels", (None, "individual")),
-            (
-                "supplemental_1099",
-                ("sample-robinhood-1099-2026.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
-            ),
-            ("account_1099s", ("account-1099.pdf", account_pdf, "application/pdf")),
-            ("account_1099_labels", (None, "individual")),
-        ],
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["sample_run"] is False
-    assert body["packet_unlocked"] is False
-    report = body["lot_match_report"]
-    assert report["matched"] == []
-    assert report["gap"] == []
-    assert report["unmatched"] == []
-    assert (
-        report["matched_count"] + report["gap_count"] + report["unmatched_count"]
-        >= 1
-    )
-    assert body["wash_sale_chains"] == []
-    assert (body.get("supplemental_1099") or {}).get("lots") == []
-    assert "The 1099 shows $111.00" not in response.text
-    assert "form_1099_wash" not in response.text
-    stored = get_payload(body["analysis_id"])
-    assert stored is not None
-    amd = next(
-        chain
-        for chain in stored["wash_sale_chains"]
-        if chain.get("symbol") == "AMD"
-    )
-    assert amd["hops"][0]["form_1099_wash"] == pytest.approx(111)
-    assert "The 1099 shows $111.00" in amd["code_w_line"]
+        main.reset_guest_analyze_quota()
+        client = TestClient(main.app)
+        response = client.post(
+            "/api/portfolio/analyze?filing_status=single&estimated_income=75000&tax_year=2026",
+            files=[
+                ("file", ("sample-robinhood-transactions.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
+                ("account_labels", (None, "individual")),
+                (
+                    "supplemental_1099",
+                    ("sample-robinhood-1099-2026.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+                ),
+                ("account_1099s", ("account-1099.pdf", account_pdf, "application/pdf")),
+                ("account_1099_labels", (None, "individual")),
+            ],
+        )
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["sample_run"] is False
+        assert body["packet_unlocked"] is False
+        report = body["lot_match_report"]
+        assert report["matched"] == []
+        assert report["gap"] == []
+        assert report["unmatched"] == []
+        assert (
+            report["matched_count"] + report["gap_count"] + report["unmatched_count"]
+            >= 1
+        )
+        assert body["wash_sale_chains"] == []
+        assert (body.get("supplemental_1099") or {}).get("lots") == []
+        assert "The 1099 shows $111.00" not in response.text
+        assert "form_1099_wash" not in response.text
+        stored = get_payload(body["analysis_id"])
+        assert stored is not None
+        amd = next(
+            chain
+            for chain in stored["wash_sale_chains"]
+            if chain.get("symbol") == "AMD"
+        )
+        assert amd["hops"][0]["form_1099_wash"] == pytest.approx(111)
+        assert "The 1099 shows $111.00" in amd["code_w_line"]
+    finally:
+        if previous_user is None:
+            main.app.dependency_overrides.pop(get_optional_user, None)
+        else:
+            main.app.dependency_overrides[get_optional_user] = previous_user
