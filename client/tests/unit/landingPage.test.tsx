@@ -45,10 +45,13 @@ describe("LandingPage", () => {
 
     expect(
       screen.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("landing-try-sample")).toHaveTextContent("Try the sample");
+    expect(screen.getByTestId("landing-accounts-note")).toHaveTextContent(
+      "IRA and other accounts included.",
+    );
   });
 
   it("does not bounce signed-in users off the product page", () => {
@@ -62,7 +65,7 @@ describe("LandingPage", () => {
     expect(mockPush).not.toHaveBeenCalled();
     expect(
       screen.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeInTheDocument();
     const header = screen.getByTestId("app-header");
@@ -93,7 +96,7 @@ describe("LandingPage", () => {
 
     expect(
       screen.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeInTheDocument();
     expect(
@@ -327,7 +330,7 @@ describe("LandingPage", () => {
     expect(screen.queryByTestId("entry-rank-find")).not.toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeInTheDocument();
     expect(

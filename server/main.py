@@ -82,7 +82,9 @@ from year_close_packet import (
     session_is_settled_packet,
     upsert_packet_payload,
 )
-from account_labels import is_ira_account, normalize_account_label
+from account_labels import account_display_name, is_ira_account, normalize_account_label
+from account_reconcile import _assign_summaries, build_account_reconciles
+from code_w import annotate_code_w
 from csv_parser import parse_csv, parse_labeled_exports, RealizedEvent, transactions_to_tax_lots
 from lot_matcher import match_1099b_lots
 from ledger import (
@@ -1492,6 +1494,267 @@ def _account_labels_for_uploads(upload_count: int, raw_labels: list[str]) -> lis
     return labels
 
 
+async def _read_account_1099s(
+    files: list[UploadFile] | None,
+    raw_labels: list[str] | None,
+) -> list[tuple[bytes, str, str]]:
+    """Optional 1099 PDF per taxable account. IRA labels are rejected."""
+    named = [item for item in (files or []) if item and (item.filename or "").strip()]
+    labels = _form_str_list(raw_labels)
+    if not named and not labels:
+        return []
+    if len(named) > _MAX_ACCOUNT_EXPORTS:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Add at most 6 account 1099 PDFs in one analysis.",
+                "errors": [],
+            },
+        )
+    if len(named) != len(labels):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Each account 1099 needs the account it belongs to.",
+                "errors": [],
+            },
+        )
+    parts: list[tuple[bytes, str, str]] = []
+    for upload, raw in zip(named, labels, strict=True):
+        try:
+            label = normalize_account_label(raw)
+        except ValueError:
+            label = None
+        if label is None or is_ira_account(label):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "IRAs don't get a 1099-B",
+                    "errors": [raw],
+                },
+            )
+        if not _is_pdf_upload(upload):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "Account 1099 must be a PDF file.",
+                    "errors": [upload.filename or ""],
+                },
+            )
+        data = await upload.read(_MAX_SUPPLEMENTAL_PDF_BYTES + 1)
+        parts.append((data, upload.filename or "1099.pdf", label))
+    return parts
+
+
+def _account_1099_warning(label: str, detail: str) -> str:
+    name = account_display_name(label) or label
+    return f"1099-B PDF for {name} {detail}"
+
+
+def _summary_from_pdf_bytes(
+    data: bytes,
+    filename: str,
+    symbols: set[str],
+    dashboard_tax_year: int,
+    account_label: str,
+) -> tuple[Supplemental1099Summary | None, str | None]:
+    if len(data) > _MAX_SUPPLEMENTAL_PDF_BYTES:
+        return None, _account_1099_warning(
+            account_label,
+            "exceeds the 20 MB size limit and was ignored.",
+        )
+    try:
+        summary = _parse_supplemental_1099_summary(
+            data,
+            filename,
+            symbols,
+            dashboard_tax_year - 1,
+        )
+    except Exception as exc:
+        logger.warning("Failed to parse account 1099 PDF: %s", exc, exc_info=True)
+        return None, _account_1099_warning(
+            account_label,
+            "could not be parsed and was ignored for this analysis.",
+        )
+    if _is_empty_supplemental_summary(summary):
+        return None, _account_1099_warning(
+            account_label,
+            "could not be parsed and was ignored for this analysis.",
+        )
+    return summary, None
+
+
+def _merged_same_year_1099(
+    summaries: list[Supplemental1099Summary],
+    tax_year: int,
+) -> Supplemental1099Summary | None:
+    """Lots from per-account PDFs for this tax year, when no legacy PDF was sent."""
+    same_year = [summary for summary in summaries if summary.tax_year == tax_year]
+    if not same_year:
+        return None
+    if len(same_year) == 1:
+        return same_year[0]
+    lots = [lot for summary in same_year for lot in summary.lots]
+    return Supplemental1099Summary(
+        source_filename=same_year[0].source_filename,
+        broker_name=same_year[0].broker_name,
+        tax_year=tax_year,
+        short_term_proceeds=sum(summary.short_term_proceeds for summary in same_year),
+        short_term_cost_basis=sum(summary.short_term_cost_basis for summary in same_year),
+        short_term_wash_sale_disallowed=sum(
+            summary.short_term_wash_sale_disallowed for summary in same_year
+        ),
+        short_term_net_gain=sum(summary.short_term_net_gain for summary in same_year),
+        long_term_proceeds=sum(summary.long_term_proceeds for summary in same_year),
+        long_term_cost_basis=sum(summary.long_term_cost_basis for summary in same_year),
+        long_term_wash_sale_disallowed=sum(
+            summary.long_term_wash_sale_disallowed for summary in same_year
+        ),
+        long_term_net_gain=sum(summary.long_term_net_gain for summary in same_year),
+        lots=lots,
+    )
+
+
+def _stored_1099_summary(
+    legacy: Supplemental1099Summary | None,
+    labeled: dict[str, Supplemental1099Summary],
+    taxable_labels: list[str],
+    tax_year: int,
+) -> Supplemental1099Summary | None:
+    """Legacy PDF, or the merged per-account PDFs when every taxable account has one.
+
+    A partial set stays off this field. Combined is unscored in that case, and
+    the packet prints the accounts that do have a 1099.
+    """
+    if legacy is not None:
+        return legacy
+    if not taxable_labels:
+        return None
+    same_year = [
+        labeled[label]
+        for label in taxable_labels
+        if label in labeled and labeled[label].tax_year == tax_year
+    ]
+    if len(same_year) != len(taxable_labels):
+        return None
+    return _merged_same_year_1099(same_year, tax_year)
+
+
+def _merged_book_labels(
+    upload_labels: list[str | None],
+    transactions,
+) -> list[str]:
+    """Upload labels first, then accounts only the merged book still holds.
+
+    Signed-in auto-merge keeps a saved account this upload left out. Coverage
+    and the account tabs both use this list, so that account is not scored
+    against another account's 1099.
+    """
+    labels: list[str] = []
+    for label in upload_labels:
+        if label and label not in labels:
+            labels.append(label)
+    for txn in transactions:
+        label = txn.account_label or ""
+        if label and label not in labels:
+            labels.append(label)
+    return labels
+
+
+def _covered_1099_labels(
+    labeled: dict[str, Supplemental1099Summary],
+    tax_year: int,
+) -> set[str]:
+    return {
+        label
+        for label, summary in labeled.items()
+        if summary.tax_year == tax_year and not is_ira_account(label)
+    }
+
+
+def _rows_for_accounts(rows, labels: set[str]):
+    return [
+        row
+        for row in rows
+        if (getattr(row, "account_label", None) or "") in labels
+    ]
+
+
+def _per_account_1099s(
+    taxable_labels: list[str],
+    legacy: Supplemental1099Summary | None,
+    labeled: dict[str, Supplemental1099Summary],
+    events: list[RealizedEvent],
+    tax_year: int,
+    analysis_tax_year: int | None,
+) -> dict[str, Supplemental1099Summary] | None:
+    """Comparable 1099 per account when a single PDF and labeled PDFs are both present.
+
+    None keeps the single-PDF path. A labeled PDF wins for its account. The
+    single PDF covers only the account ``_assign_summaries`` maps it to.
+    """
+    if legacy is None or not labeled:
+        return None
+    probe = None
+    if legacy.tax_year == tax_year:
+        probe = _lot_match_for_summary(legacy, events, analysis_tax_year, [])
+    return _assign_summaries(
+        taxable_labels,
+        legacy,
+        labeled,
+        probe,
+        events,
+        tax_year,
+    )
+
+
+def _lot_match_for_summary(
+    summary: Supplemental1099Summary | None,
+    events: list[RealizedEvent],
+    analysis_tax_year: int | None,
+    warnings: list[str],
+) -> LotMatchReport | None:
+    if summary is None:
+        return None
+    report = match_1099b_lots(
+        summary.lots,
+        events,
+        form_1099_tax_year=summary.tax_year,
+        analysis_tax_year=analysis_tax_year,
+        short_term_proceeds=summary.short_term_proceeds,
+        long_term_proceeds=summary.long_term_proceeds,
+        short_term_cost_basis=summary.short_term_cost_basis,
+        long_term_cost_basis=summary.long_term_cost_basis,
+        short_term_wash=summary.short_term_wash_sale_disallowed,
+        long_term_wash=summary.long_term_wash_sale_disallowed,
+    )
+    if report is not None and not report.totals_ok:
+        warnings.append(
+            "Parsed 1099-B lots do not sum to the broker ST/LT totals. "
+            "Summary totals are unchanged; lot rows are still listed."
+        )
+    return report
+
+
+def _unique_chain_ids(chains):
+    seen: set[str] = set()
+    unique = []
+    for chain in chains:
+        chain_id = chain.chain_id
+        if chain_id in seen:
+            suffix = 2
+            while f"{chain.chain_id}:{suffix}" in seen:
+                suffix += 1
+            chain_id = f"{chain.chain_id}:{suffix}"
+            hops = list(chain.hops)
+            if hops:
+                hops[0] = hops[0].model_copy(update={"hop_id": chain_id})
+            chain = chain.model_copy(update={"chain_id": chain_id, "hops": hops})
+        seen.add(chain_id)
+        unique.append(chain)
+    return unique
+
+
 def _normalize_merge_mode(value: object) -> str:
     raw = str(value or "auto").strip().lower()
     return "replace" if raw == "replace" else "auto"
@@ -1840,6 +2103,8 @@ async def analyze_portfolio(
     merge_mode: Annotated[Optional[str], Query()] = "auto",
     extra_files: Annotated[list[UploadFile] | None, File()] = None,
     account_labels: Annotated[list[str] | None, Form()] = None,
+    account_1099s: Annotated[list[UploadFile] | None, File()] = None,
+    account_1099_labels: Annotated[list[str] | None, Form()] = None,
     user_id: Annotated[str, Depends(get_optional_user)] = "",
 ):
     """
@@ -1888,6 +2153,7 @@ async def analyze_portfolio(
     labeled_parts = None
     if labels is not None:
         labeled_parts = list(zip(uploads, labels, strict=True))
+    account_1099_parts = await _read_account_1099s(account_1099s, account_1099_labels)
     try:
         return await _run_portfolio_analysis(
             contents,
@@ -1899,6 +2165,7 @@ async def analyze_portfolio(
             user_id=user_id,
             merge_mode=merge_mode,
             labeled_parts=labeled_parts,
+            account_1099_parts=account_1099_parts,
         )
     except AnalysisSchemaError as exc:
         logger.error("Cannot save portfolio analysis history: %s", exc)
@@ -1927,6 +2194,7 @@ async def _run_portfolio_analysis(
     user_id: str,
     merge_mode: object = "auto",
     labeled_parts: list[tuple[bytes, str | None]] | None = None,
+    account_1099_parts: list[tuple[bytes, str, str]] | None = None,
 ) -> PortfolioAnalysis:
     """Parse the CSV and run tax, wash-sale, and harvesting analysis."""
     if labeled_parts:
@@ -1980,6 +2248,19 @@ async def _run_portfolio_analysis(
         tax_profile.tax_year or 2026,
     )
     all_warnings.extend(supplemental_1099_warnings)
+    labeled_1099s: dict[str, Supplemental1099Summary] = {}
+    for data, pdf_name, label in account_1099_parts or []:
+        summary, warning = _summary_from_pdf_bytes(
+            data,
+            pdf_name,
+            {lot.symbol for lot in tax_lots},
+            tax_profile.tax_year or 2026,
+            label,
+        )
+        if warning:
+            all_warnings.append(warning)
+        if summary is not None:
+            labeled_1099s[label] = summary
 
     extra_csvs = [raw for raw, _label in (labeled_parts or [])[1:]]
     trusted_sample = is_trusted_in_app_sample(
@@ -2062,36 +2343,113 @@ async def _run_portfolio_analysis(
         summary.activity_last_date = activity_book.last_activity_date
         summary.activity_transaction_count = activity_book.transaction_count
 
-    lot_match_report = None
-    if supplemental_1099_summary is not None:
-        lot_match_report = match_1099b_lots(
-            supplemental_1099_summary.lots,
-            realized_events,
-            form_1099_tax_year=supplemental_1099_summary.tax_year,
-            analysis_tax_year=tax_profile.tax_year,
-            short_term_proceeds=supplemental_1099_summary.short_term_proceeds,
-            long_term_proceeds=supplemental_1099_summary.long_term_proceeds,
-            short_term_cost_basis=supplemental_1099_summary.short_term_cost_basis,
-            long_term_cost_basis=supplemental_1099_summary.long_term_cost_basis,
-            short_term_wash=supplemental_1099_summary.short_term_wash_sale_disallowed,
-            long_term_wash=supplemental_1099_summary.long_term_wash_sale_disallowed,
-        )
-        if lot_match_report is not None and not lot_match_report.totals_ok:
-            all_warnings.append(
-                "Parsed 1099-B lots do not sum to the broker ST/LT totals. "
-                "Summary totals are unchanged; lot rows are still listed."
-            )
-
-    # Display-only. Does not rewrite flags, lots, or realized totals.
-    wash_sale_chains = build_wash_sale_chains(
-        transactions=transactions,
-        wash_sale_flags=wash_sale_flags,
-        realized_events=realized_events,
-        tax_lots=tax_lots,
-        supplemental=supplemental_1099_summary,
-        lot_match_report=lot_match_report,
-        tax_year=tax_profile.tax_year,
+    year = tax_profile.tax_year or 2026
+    book_labels = _merged_book_labels(
+        [label for _raw, label in labeled_parts] if labeled_parts else [],
+        transactions,
     )
+    taxable_labels = [
+        label for label in book_labels if not is_ira_account(label)
+    ]
+    assigned = (
+        _per_account_1099s(
+            taxable_labels,
+            supplemental_1099_summary,
+            labeled_1099s,
+            realized_events,
+            year,
+            tax_profile.tax_year,
+        )
+        if taxable_labels
+        else None
+    )
+    if assigned is None:
+        covered = _covered_1099_labels(labeled_1099s, year)
+        covered_summaries = [
+            labeled_1099s[label] for label in taxable_labels if label in covered
+        ]
+    else:
+        covered = {label for label in taxable_labels if label in assigned}
+        covered_summaries = [
+            assigned[label] for label in taxable_labels if label in covered
+        ]
+    missing_1099 = any(label not in covered for label in taxable_labels)
+    partial = bool(covered) and missing_1099 and (
+        assigned is not None or supplemental_1099_summary is None
+    )
+    lot_match_report = None
+    if partial:
+        # A 1099 for some taxable accounts is not the whole book. Sales on
+        # the accounts without one stay not_compared, not missing from Form 8949.
+        covered_summary = _merged_same_year_1099(covered_summaries, year)
+        covered_events = _rows_for_accounts(realized_events, covered)
+        covered_report = _lot_match_for_summary(
+            covered_summary,
+            covered_events,
+            tax_profile.tax_year,
+            all_warnings,
+        )
+        lot_match_report = covered_report
+        covered_chains = build_wash_sale_chains(
+            transactions=_rows_for_accounts(transactions, covered),
+            wash_sale_flags=_rows_for_accounts(wash_sale_flags, covered),
+            realized_events=covered_events,
+            tax_lots=_rows_for_accounts(tax_lots, covered),
+            supplemental=covered_summary,
+            lot_match_report=covered_report,
+            tax_year=tax_profile.tax_year,
+        )
+        other_labels = {
+            (getattr(row, "account_label", None) or "")
+            for row in (
+                *transactions,
+                *realized_events,
+                *wash_sale_flags,
+                *tax_lots,
+            )
+        } - covered
+        other_chains = build_wash_sale_chains(
+            transactions=_rows_for_accounts(transactions, other_labels),
+            wash_sale_flags=_rows_for_accounts(wash_sale_flags, other_labels),
+            realized_events=_rows_for_accounts(realized_events, other_labels),
+            tax_lots=_rows_for_accounts(tax_lots, other_labels),
+            supplemental=None,
+            lot_match_report=None,
+            tax_year=tax_profile.tax_year,
+        )
+        wash_sale_chains = _unique_chain_ids(covered_chains + other_chains)
+    else:
+        if assigned is None:
+            chain_summary = supplemental_1099_summary or _merged_same_year_1099(
+                list(labeled_1099s.values()),
+                year,
+            )
+        else:
+            # Labeled PDFs stay on their own accounts. The single PDF is
+            # included only when it was mapped onto an account that had none.
+            # When nothing maps, a same-year single 1099 still covers the book.
+            chain_summary = _merged_same_year_1099(covered_summaries, year)
+            if (
+                chain_summary is None
+                and supplemental_1099_summary is not None
+                and supplemental_1099_summary.tax_year == year
+            ):
+                chain_summary = supplemental_1099_summary
+        lot_match_report = _lot_match_for_summary(
+            chain_summary,
+            realized_events,
+            tax_profile.tax_year,
+            all_warnings,
+        )
+        wash_sale_chains = build_wash_sale_chains(
+            transactions=transactions,
+            wash_sale_flags=wash_sale_flags,
+            realized_events=realized_events,
+            tax_lots=tax_lots,
+            supplemental=chain_summary,
+            lot_match_report=lot_match_report,
+            tax_year=tax_profile.tax_year,
+        )
     wash_sale_chains = stamp_chain_accounts(wash_sale_chains, transactions)
     cross_account_chains = build_cross_account_chains(
         transactions,
@@ -2100,6 +2458,16 @@ async def _run_portfolio_analysis(
     )
     if cross_account_chains:
         wash_sale_chains = list(wash_sale_chains) + cross_account_chains
+    wash_sale_chains, code_w_count = annotate_code_w(wash_sale_chains)
+    account_reconciles = build_account_reconciles(
+        book_labels,
+        realized_events,
+        wash_sale_flags,
+        tax_profile.tax_year or 2026,
+        supplemental_1099_summary,
+        labeled_1099s,
+        lot_match_report,
+    )
 
     analysis_id = str(uuid.uuid4())
     result = PortfolioAnalysis(
@@ -2109,10 +2477,17 @@ async def _run_portfolio_analysis(
         wash_sale_flags=wash_sale_flags,
         wash_sale_chains=wash_sale_chains,
         cross_account_wash_count=len(cross_account_chains),
+        account_reconciles=account_reconciles,
+        code_w_count=code_w_count,
         harvest_checks=harvest_checks,
         summary=summary,
         tax_profile=tax_profile,
-        supplemental_1099=supplemental_1099_summary,
+        supplemental_1099=_stored_1099_summary(
+            supplemental_1099_summary,
+            labeled_1099s,
+            taxable_labels,
+            year,
+        ),
         lot_match_report=lot_match_report,
         analysis_id=analysis_id,
         activity_book=activity_book,

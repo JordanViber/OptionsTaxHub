@@ -1,6 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import fs from "node:fs";
-import { MOCK_ANALYSIS, injectMockSession, setupMockAuth } from "./fixtures";
+import {
+  MOCK_ANALYSIS,
+  injectMockSession,
+  setupMockAnalysis,
+  setupMockAuth,
+} from "./fixtures";
 
 const ARTIFACTS = "/opt/cursor/artifacts/nav";
 
@@ -693,5 +698,207 @@ test.describe("install card stays in the first viewport", () => {
     await page.goto("/dashboard");
     await expect(page.getByTestId("app-header")).toBeVisible({ timeout: 15000 });
     await assertInFirstViewport();
+  });
+});
+
+const DESTINATIONS = [
+  { path: "/", auth: false },
+  { path: "/dashboard", auth: false },
+  { path: "/options", auth: false },
+  { path: "/privacy", auth: false },
+  { path: "/tips/cancel", auth: false },
+  { path: "/tips/success", auth: false },
+  { path: "/no-such-route-jor-221", auth: false },
+  { path: "/settings", auth: true },
+  { path: "/auth/signin", auth: false },
+] as const;
+
+async function openActions(page: Page, compact: boolean) {
+  if (!compact) return;
+  await page.getByTestId("header-menu").click();
+  await expect(page.locator(".MuiMenu-paper")).toHaveCSS("opacity", "1");
+}
+
+test.describe("every destination is reachable", () => {
+  for (const auth of ["guest", "signed-in"] as const) {
+    for (const width of [1280, 390] as const) {
+      test(`${auth} at ${width}`, async ({ page }) => {
+        test.setTimeout(120_000);
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 800 });
+        await mockGuest(page);
+        if (auth === "signed-in") {
+          await setupMockAuth(page);
+          await injectMockSession(page);
+        }
+        const compact = width <= 900;
+        const pages = DESTINATIONS.filter(
+          (entry) => entry.path !== "/settings" || auth === "signed-in",
+        ).filter((entry) => entry.path !== "/auth/signin" || auth === "guest");
+
+        for (const entry of pages) {
+          await page.goto(entry.path);
+          await expect(page.getByTestId("app-header")).toBeVisible({
+            timeout: 15000,
+          });
+          const nav = page.getByRole("navigation", { name: "Primary" });
+          await nav.getByRole("link", { name: "Tax", exact: true }).click();
+          await expect(page).toHaveURL(/\/dashboard/);
+
+          await page.goto(entry.path);
+          await expect(page.getByTestId("app-header")).toBeVisible();
+          await page
+            .getByRole("navigation", { name: "Primary" })
+            .getByRole("link", { name: "Options", exact: true })
+            .click();
+          await expect(page).toHaveURL(/\/options/);
+
+          await page.goto(entry.path);
+          await expect(page.getByTestId("app-header")).toBeVisible();
+          await page
+            .getByTestId("app-header")
+            .getByRole("link", { name: "OptionsTaxHub" })
+            .click();
+          await expect(page).toHaveURL(/\/$/);
+
+          if (entry.path.startsWith("/auth")) {
+            await page.goto(entry.path);
+            await expect(page.getByTestId("header-menu")).toHaveCount(0);
+            await expect(page.getByTestId("header-actions")).toHaveCount(0);
+            continue;
+          }
+
+          await page.goto(entry.path);
+          await expect(page.getByTestId("app-header")).toBeVisible();
+          await openActions(page, compact);
+          if (auth === "guest") {
+            await page.getByTestId("header-sign-in").click();
+            await expect(page).toHaveURL(/\/auth\/signin/);
+          } else if (compact) {
+            await page.getByTestId("account-settings").click();
+            await expect(page).toHaveURL(/\/settings/);
+          } else {
+            await page.getByTestId("header-account").click();
+            await page.getByTestId("account-settings").click();
+            await expect(page).toHaveURL(/\/settings/);
+          }
+        }
+      });
+    }
+  }
+});
+
+test.describe("account switcher at 390", () => {
+  test("guest can open Combined, Individual, and the IRA note", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await mockGuest(page);
+    const analysis = {
+      ...MOCK_ANALYSIS,
+      sample_run: true,
+      tax_profile: {
+        ...MOCK_ANALYSIS.tax_profile,
+        tax_year: 2026,
+      },
+      supplemental_1099: {
+        source_filename: "1099.pdf",
+        broker_name: "Robinhood",
+        tax_year: 2026,
+        short_term_proceeds: 0,
+        short_term_cost_basis: 0,
+        short_term_wash_sale_disallowed: 300,
+        short_term_net_gain: 0,
+        long_term_proceeds: 0,
+        long_term_cost_basis: 0,
+        long_term_wash_sale_disallowed: 0,
+        long_term_net_gain: 0,
+        referenced_symbols: ["AMD"],
+        matched_symbols: ["AMD"],
+        insights: [],
+      },
+      account_reconciles: [
+        {
+          key: "combined",
+          account_name: "Combined",
+          kind: "combined",
+          status: "matches",
+          broker_short_term: 0,
+          broker_long_term: 0,
+          broker_wash: 300,
+          export_short_term: 0,
+          export_long_term: 0,
+          export_wash: 300,
+        },
+        {
+          key: "individual",
+          account_label: "individual",
+          account_name: "Individual",
+          kind: "taxable",
+          status: "gap",
+          broker_short_term: 0,
+          broker_long_term: 0,
+          broker_wash: 300,
+          export_short_term: 10,
+          export_long_term: 0,
+          export_wash: 300,
+        },
+        {
+          key: "ira_traditional",
+          account_label: "ira_traditional",
+          account_name: "IRA (traditional)",
+          kind: "ira",
+          note: "IRAs don't get a 1099-B",
+        },
+      ],
+      wash_sale_chains: [
+        {
+          chain_id: "qqq",
+          symbol: "QQQ",
+          reconcile_status: "not_on_1099",
+          plain_english: "QQQ crossed accounts.",
+          cross_account: true,
+          permanent_disallowance: true,
+          code_w_line:
+            "Form 8949 may use code W in column (f) and the disallowed amount as a positive adjustment in column (g). This may apply, ask a tax pro.",
+          hops: [
+            {
+              hop_id: "qqq-hop",
+              hop_index: 0,
+              symbol: "QQQ",
+              asset_type: "stock",
+              sale_date: "2026-02-10",
+              sale_quantity: 4,
+              proceeds: 1880,
+              cost_basis: 2000,
+              loss: 120,
+              replacement_buys: [],
+              disallowed_loss: 120,
+              plain_english: "QQQ crossed accounts.",
+              reconcile_status: "not_on_1099",
+              account_label: "individual",
+              account_name: "Individual",
+            },
+          ],
+        },
+      ],
+    };
+    await setupMockAnalysis(page, analysis);
+
+    await page.goto("/");
+    await expect(page.getByTestId("landing-try-sample")).toBeVisible();
+    await page.getByTestId("landing-try-sample").click();
+    await expect(page).toHaveURL(/\/dashboard/, { timeout: 30000 });
+    const switcher = page.getByTestId("account-reconcile-switcher");
+    await expect(switcher).toBeVisible({ timeout: 20000 });
+    const box = await switcher.boundingBox();
+    expect(box && box.width).toBeLessThanOrEqual(390);
+    await page.getByTestId("account-reconcile-tab-individual").click();
+    await expect(page.getByTestId("account-reconcile-status")).toHaveText("Gap");
+    await expect(page.getByTestId("account-cross-wash-qqq")).toContainText(
+      "Not on your 1099: cross-account",
+    );
+    await page.getByTestId("account-reconcile-tab-ira_traditional").click();
+    await expect(page.getByTestId("ira-no-1099")).toHaveText(
+      "IRAs don't get a 1099-B",
+    );
   });
 });

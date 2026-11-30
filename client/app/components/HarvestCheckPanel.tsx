@@ -18,6 +18,7 @@ import {
   harvestPromptBlocked,
   harvestRowShowsDates,
 } from "@/lib/harvestCheck";
+import { DEC_31_NOTE, SPOT_BITCOIN_NOTE } from "@/lib/yearCloseNotes";
 
 function TriggerList({ check }: Readonly<{ check: HarvestCheck }>) {
   return (
@@ -126,6 +127,22 @@ export default function HarvestCheckPanel({
       </Typography>
       <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
         Replacement buys in the 30 days either side of a sale. {HARVEST_TAX_PRO_COPY}
+      </Typography>
+      <Typography
+        variant="body2"
+        color="text.secondary"
+        data-testid="dec-31-note"
+        sx={{ mt: 1 }}
+      >
+        {DEC_31_NOTE}
+      </Typography>
+      <Typography
+        variant="body2"
+        color="text.secondary"
+        data-testid="spot-bitcoin-note"
+        sx={{ mt: 0.5 }}
+      >
+        {SPOT_BITCOIN_NOTE}
       </Typography>
       {visible.map((check) => (
         <HarvestCheckRow key={check.symbol} check={check} detailOpen={detailOpen} />

@@ -3,11 +3,14 @@
 import { useState } from "react";
 import { Box, Chip, Stack, TextField, Typography } from "@mui/material";
 import type {
+  AccountReconcile,
   LotMatchReport,
   LotMatchRow,
   RealizedSummary,
   Supplemental1099Summary,
+  WashSaleChain,
 } from "@/lib/types";
+import { washChainStatusLabel } from "./WashSaleChainPanel";
 import GlossaryHint from "./GlossaryHint";
 import {
   LOT_MATCHED_1099B_LOCKED_COPY,
@@ -201,6 +204,211 @@ function LotMatchSection({
   );
 }
 
+function reconcileStatusLabel(status: AccountReconcile["status"]): string {
+  switch (status) {
+    case "matches":
+      return "Matches";
+    case "gap":
+      return "Gap";
+    case "no_1099":
+      return "No 1099";
+    case null:
+    case undefined:
+      return "";
+    default: {
+      const unexpected: never = status;
+      return unexpected;
+    }
+  }
+}
+
+function crossAccountChains(
+  chains: WashSaleChain[],
+  row: AccountReconcile,
+): WashSaleChain[] {
+  switch (row.kind) {
+    case "ira":
+      return [];
+    case "combined":
+      return chains.filter((chain) => Boolean(chain.cross_account));
+    case "taxable":
+      return chains.filter((chain) => {
+        if (!chain.cross_account) return false;
+        const sale = chain.hops.find((hop) => hop.account_label) ?? chain.hops[0];
+        return (sale?.account_label || "") === (row.account_label || "");
+      });
+    default: {
+      const unexpected: never = row.kind;
+      return unexpected;
+    }
+  }
+}
+
+function AccountReconcileView({
+  rows,
+  analysisTaxYear,
+  lotMatchReport,
+  locked,
+  chains,
+}: Readonly<{
+  rows: AccountReconcile[];
+  analysisTaxYear: number | null;
+  lotMatchReport: LotMatchReport | null;
+  locked: boolean;
+  chains: WashSaleChain[];
+}>) {
+  const [accountKey, setAccountKey] = useState(rows[0]?.key ?? "combined");
+  const selected = rows.find((row) => row.key === accountKey) ?? rows[0];
+  if (!selected) return null;
+  const crossed = crossAccountChains(chains, selected);
+
+  return (
+    <Box data-testid="1099-vs-export-panel" sx={insightPanelSx}>
+      <Stack spacing={1.25}>
+        <Box>
+          <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+            {SUPPLEMENTAL_1099_COMPARE_TITLE}
+          </Typography>
+          <Typography variant="body2">{SUPPLEMENTAL_1099_COMPARE_COPY}</Typography>
+        </Box>
+        <Stack
+          direction="row"
+          spacing={0.75}
+          useFlexGap
+          data-testid="account-reconcile-switcher"
+          sx={{ flexWrap: "wrap" }}
+        >
+          {rows.map((row) => (
+            <Chip
+              key={row.key}
+              size="small"
+              label={row.account_name}
+              color={selected.key === row.key ? "primary" : "default"}
+              variant={selected.key === row.key ? "filled" : "outlined"}
+              onClick={() => setAccountKey(row.key)}
+              data-testid={`account-reconcile-tab-${row.key}`}
+            />
+          ))}
+        </Stack>
+        {selected.kind === "ira" ? (
+          <Typography variant="body2" data-testid="ira-no-1099">
+            {selected.note || "IRAs don't get a 1099-B"}
+          </Typography>
+        ) : (
+          <AccountTotals
+            row={selected}
+            lotMatchReport={selected.kind === "combined" ? lotMatchReport : null}
+            locked={locked}
+            analysisTaxYear={analysisTaxYear}
+          />
+        )}
+        {crossed.map((chain) => (
+          <Typography
+            key={chain.chain_id}
+            variant="body2"
+            data-testid={`account-cross-wash-${chain.chain_id}`}
+          >
+            {washChainStatusLabel(
+              chain.reconcile_status,
+              chain.difference,
+              true,
+            )}
+            {chain.symbol ? ` · ${chain.symbol}` : ""}
+            {chain.hops[0]
+              ? ` · ${formatUsd(chain.hops[0].disallowed_loss)}`
+              : ""}
+          </Typography>
+        ))}
+        {crossed.length > 0 ? (
+          <Typography variant="body2" data-testid="cross-account-not-mismatch">
+            Not counted as a 1099 mismatch.
+          </Typography>
+        ) : null}
+      </Stack>
+    </Box>
+  );
+}
+
+function accountFormLine(
+  row: AccountReconcile,
+  analysisTaxYear: number | null,
+): string | null {
+  if (row.status === "no_1099" || row.kind === "ira") return null;
+  const broker = row.form_broker_name;
+  if (!broker) return null;
+  if (!isSameYear1099Compare(row.form_tax_year, analysisTaxYear)) return null;
+  return `Using ${broker} 1099 PDF for tax year ${row.form_tax_year} — same year as this export.`;
+}
+
+function AccountTotals({
+  row,
+  lotMatchReport,
+  locked,
+  analysisTaxYear,
+}: Readonly<{
+  row: AccountReconcile;
+  lotMatchReport: LotMatchReport | null;
+  locked: boolean;
+  analysisTaxYear: number | null;
+}>) {
+  const status = reconcileStatusLabel(row.status);
+  const formLine = accountFormLine(row, analysisTaxYear);
+  return (
+    <Stack spacing={1.25}>
+      {row.note ? (
+        <Typography variant="body2" data-testid="account-reconcile-note">
+          {row.note}
+        </Typography>
+      ) : null}
+      {formLine ? (
+        <Typography variant="body2" data-testid="account-1099-source">
+          {formLine}
+        </Typography>
+      ) : null}
+      {status ? (
+        <Chip
+          size="small"
+          label={status}
+          data-testid="account-reconcile-status"
+          color={row.status === "matches" ? "success" : "default"}
+          sx={{ alignSelf: "flex-start" }}
+        />
+      ) : null}
+      <Stack
+        direction={{ xs: "column", sm: "row" }}
+        spacing={3}
+      >
+        {row.status === "no_1099" ? (
+          <Box data-testid="1099-broker-column" sx={{ flex: 1, minWidth: 160 }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 700, mb: 1 }}>
+              {SUPPLEMENTAL_1099_BROKER_COLUMN}
+            </Typography>
+            <Typography variant="body2">No 1099</Typography>
+          </Box>
+        ) : row.status ? (
+          <TotalsColumn
+            title={SUPPLEMENTAL_1099_BROKER_COLUMN}
+            testId="1099-broker-column"
+            shortTerm={row.broker_short_term ?? 0}
+            longTerm={row.broker_long_term ?? 0}
+            washSale={row.broker_wash ?? 0}
+          />
+        ) : null}
+        <TotalsColumn
+          title={SUPPLEMENTAL_1099_EXPORT_COLUMN}
+          testId="1099-export-column"
+          shortTerm={row.export_short_term ?? 0}
+          longTerm={row.export_long_term ?? 0}
+          washSale={row.export_wash ?? 0}
+        />
+      </Stack>
+      {lotMatchReport ? (
+        <LotMatchSection report={lotMatchReport} locked={locked} />
+      ) : null}
+    </Stack>
+  );
+}
+
 function TotalsColumn({
   title,
   testId,
@@ -250,22 +458,38 @@ function TotalsColumn({
 }
 
 export default function Supplemental1099InsightsPanel({
-  summary,
+  summary = null,
   analysisTaxYear = null,
   realizedSummary = null,
   csvWashSaleDisallowed = 0,
   csvWashSaleFlags,
   lotMatchReport = null,
   locked = true,
+  accountReconciles = [],
+  chains = [],
 }: Readonly<{
-  summary: Supplemental1099Summary;
+  summary?: Supplemental1099Summary | null;
   analysisTaxYear?: number | null;
   realizedSummary?: RealizedSummary | null;
   csvWashSaleDisallowed?: number;
   csvWashSaleFlags?: WashSaleFlagLike[];
   lotMatchReport?: LotMatchReport | null;
   locked?: boolean;
+  accountReconciles?: AccountReconcile[];
+  chains?: WashSaleChain[];
 }>) {
+  if (accountReconciles.length > 0) {
+    return (
+      <AccountReconcileView
+        rows={accountReconciles}
+        analysisTaxYear={analysisTaxYear}
+        lotMatchReport={lotMatchReport}
+        locked={locked}
+        chains={chains}
+      />
+    );
+  }
+  if (!summary) return null;
   const washSaleDisallowed = combinedWashSaleDisallowed(summary);
   const exportWashInput: ClassifiedWashInput =
     csvWashSaleFlags ?? csvWashSaleDisallowed;

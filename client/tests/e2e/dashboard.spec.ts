@@ -903,7 +903,7 @@ test.describe("Open 2026 sample", () => {
     await expect(page.getByTestId("entry-analysis-panel")).toHaveCount(0);
     await expect(
       page.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeVisible();
     await expect(page.getByText(/toward Schedule D/i).first()).toBeVisible();

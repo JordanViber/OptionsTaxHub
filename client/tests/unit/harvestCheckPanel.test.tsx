@@ -170,6 +170,22 @@ describe("HarvestCheckPanel", () => {
     );
   });
 
+  it("shows the Dec 31 note and the spot bitcoin line", () => {
+    render(<HarvestCheckPanel checks={[row()]} detailOpen />);
+    expect(screen.getByTestId("dec-31-note")).toHaveTextContent(
+      "Losses count in the tax year of the sale, through Dec 31.",
+    );
+    expect(screen.getByTestId("dec-31-note")).toHaveTextContent(
+      "even when that purchase is in January",
+    );
+    expect(screen.getByTestId("spot-bitcoin-note")).toHaveTextContent(
+      "Spot bitcoin ETFs (such as IBIT and FBTC)",
+    );
+    expect(screen.getByTestId("dec-31-note").textContent ?? "").not.toMatch(
+      /TSLA|SPCX/,
+    );
+  });
+
   it("renders nothing when there is no open loss", () => {
     const { container } = render(
       <HarvestCheckPanel checks={[]} detailOpen />,

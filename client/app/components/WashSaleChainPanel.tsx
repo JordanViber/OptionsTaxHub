@@ -18,6 +18,7 @@ import {
 import { Close as CloseIcon } from "@mui/icons-material";
 import type { WashClosedLot, WashSaleChain, WashSaleHop } from "@/lib/types";
 import { formatUsd } from "@/lib/supplemental1099";
+import { chainCodeWLine } from "@/lib/codeW";
 import { filingDetailOpen, seasonUnlockEnabled } from "@/lib/seasonUnlock";
 
 export const WASH_SALE_CHAIN_DISCLAIMER =
@@ -616,6 +617,19 @@ export default function WashSaleChainPanel({
             >
               {chain.plain_english}
             </Typography>
+            {chainCodeWLine(chain) ? (
+              <Typography
+                variant="body2"
+                data-testid={`code-w-${chain.chain_id}`}
+                sx={{
+                  whiteSpace: "normal",
+                  overflowWrap: "anywhere",
+                  mb: 0.75,
+                }}
+              >
+                {chainCodeWLine(chain)}
+              </Typography>
+            ) : null}
             {chain.hops.map((hop) =>
               washSaleWindowText(hop.sale_date) ? (
                 <WashWindowLine key={`${hop.hop_id}-window`} hop={hop} />

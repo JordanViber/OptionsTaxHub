@@ -126,6 +126,7 @@ interface AnalyzePortfolioParams {
   supplemental1099File?: File;
   extraFiles?: File[];
   accountLabels?: string[];
+  account1099s?: { file: File; label: string }[];
   filingStatus?: FilingStatus;
   estimatedIncome?: number;
   taxYear?: number;
@@ -258,6 +259,10 @@ async function analyzePortfolio(
   }
   for (const label of params.accountLabels ?? []) {
     formData.append("account_labels", label);
+  }
+  for (const item of params.account1099s ?? []) {
+    formData.append("account_1099s", item.file);
+    formData.append("account_1099_labels", item.label);
   }
 
   const url = apiPath(analyzePortfolioPath(params));
