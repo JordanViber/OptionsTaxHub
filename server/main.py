@@ -1640,15 +1640,25 @@ def _stored_1099_summary(
     return _merged_same_year_1099(same_year, tax_year)
 
 
-def _taxable_upload_labels(
-    labeled_parts: list[tuple[bytes, str]] | None,
+def _merged_book_labels(
+    upload_labels: list[str | None],
+    transactions,
 ) -> list[str]:
-    seen: list[str] = []
-    for _raw, label in labeled_parts or []:
-        if not label or is_ira_account(label) or label in seen:
-            continue
-        seen.append(label)
-    return seen
+    """Upload labels first, then accounts only the merged book still holds.
+
+    Signed-in auto-merge keeps a saved account this upload left out. Coverage
+    and the account tabs both use this list, so that account is not scored
+    against another account's 1099.
+    """
+    labels: list[str] = []
+    for label in upload_labels:
+        if label and label not in labels:
+            labels.append(label)
+    for txn in transactions:
+        label = txn.account_label or ""
+        if label and label not in labels:
+            labels.append(label)
+    return labels
 
 
 def _covered_1099_labels(
@@ -2334,7 +2344,13 @@ async def _run_portfolio_analysis(
         summary.activity_transaction_count = activity_book.transaction_count
 
     year = tax_profile.tax_year or 2026
-    taxable_labels = _taxable_upload_labels(labeled_parts)
+    book_labels = _merged_book_labels(
+        [label for _raw, label in labeled_parts] if labeled_parts else [],
+        transactions,
+    )
+    taxable_labels = [
+        label for label in book_labels if not is_ira_account(label)
+    ]
     assigned = (
         _per_account_1099s(
             taxable_labels,
@@ -2444,7 +2460,7 @@ async def _run_portfolio_analysis(
         wash_sale_chains = list(wash_sale_chains) + cross_account_chains
     wash_sale_chains, code_w_count = annotate_code_w(wash_sale_chains)
     account_reconciles = build_account_reconciles(
-        [label for _raw, label in labeled_parts] if labeled_parts else [],
+        book_labels,
         realized_events,
         wash_sale_flags,
         tax_profile.tax_year or 2026,

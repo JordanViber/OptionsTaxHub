@@ -11,6 +11,8 @@ from fastapi.testclient import TestClient
 
 import main
 from account_reconcile import build_account_reconciles
+from auth import get_optional_user
+from db import ActivityBookLookup
 from code_w import (
     CODE_W_MAY,
     CODE_W_PERMANENT,
@@ -1022,3 +1024,103 @@ def test_packet_includes_code_w_rows_and_skips_an_empty_book():
     assert b"Form 8949 code W" in pdf
     assert packet_code_w_lines([]) == []
     assert b"Form 8949 code W" not in render_packet_pdf({})
+
+
+_INDIVIDUAL_WASH = b"""Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount
+01/05/2026,01/05/2026,01/07/2026,AMD,AMD,Buy,10,100.00,-1000.00
+02/02/2026,02/02/2026,02/04/2026,AMD,AMD,Sell,10,50.00,500.00
+02/10/2026,02/10/2026,02/12/2026,AMD,AMD,Buy,10,55.00,-550.00
+"""
+
+
+def test_saved_other_account_is_not_checked_against_the_new_1099(monkeypatch):
+    """A saved Other book stays its own uncovered tab when this upload is Individual+IRA."""
+    _stub_prices(monkeypatch)
+    _lots, saved, errors, _events = parse_labeled_exports(
+        [(_OTHER_WASH.decode(), "other")]
+    )
+    assert not errors and saved
+    book = {
+        "filename": "saved-other.csv",
+        "transactions": [txn.model_dump(mode="json") for txn in saved],
+    }
+    monkeypatch.setattr(
+        "main.load_activity_book_for_merge",
+        lambda *args, **kwargs: ActivityBookLookup(book=book, ok=True),
+    )
+    monkeypatch.setattr(
+        "main.upsert_activity_book",
+        lambda *args, **kwargs: {"ok": True},
+    )
+    monkeypatch.setattr(
+        "main.lookup_packet_grant_for_tax_year",
+        lambda *args, **kwargs: (None, True),
+    )
+    monkeypatch.setattr(
+        "main.lookup_packet_entitlement_for_tax_year",
+        lambda *args, **kwargs: (None, True),
+    )
+    packet = {}
+
+    def capture_snapshot(analysis_id, user_id, tax_year, packet_payload, **kwargs):
+        packet["payload"] = packet_payload
+        return {"analysis_id": analysis_id}
+
+    monkeypatch.setattr("main.save_packet_snapshot", capture_snapshot)
+    monkeypatch.setitem(
+        main.app.dependency_overrides,
+        get_optional_user,
+        lambda: "user-saved-other",
+    )
+    body = _analyze(
+        [
+            ("file", ("book-2026.csv", _INDIVIDUAL_WASH, "text/csv")),
+            ("extra_files", ("ira.csv", SAMPLE_IRA.read_bytes(), "text/csv")),
+            ("account_labels", (None, "individual")),
+            ("account_labels", (None, "ira_traditional")),
+            (
+                "account_1099s",
+                ("form-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+            ("account_1099_labels", (None, "individual")),
+        ]
+    )
+    by_key = {row["key"]: row for row in body["account_reconciles"]}
+    assert set(by_key) == {"combined", "individual", "other", "ira_traditional"}
+    assert by_key["other"]["kind"] == "taxable"
+    assert by_key["other"]["status"] == "no_1099"
+    assert by_key["other"]["broker_wash"] is None
+    assert by_key["combined"]["status"] is None
+    assert by_key["combined"]["note"] == _INCOMPLETE
+    assert by_key["ira_traditional"]["note"] == "IRAs don't get a 1099-B"
+    sofi = [
+        flag for flag in body["wash_sale_flags"] if flag["symbol"] == "SOFI"
+    ]
+    assert sofi
+    assert all(flag.get("account_label") == "other" for flag in sofi)
+    assert body["wash_sale_chains"] == []
+    # Individual's AMD sale is the only code W. Other's SOFI wash is not compared.
+    assert body["code_w_count"] == 1
+
+    payload = packet["payload"]
+    sofi_chains = [
+        chain
+        for chain in payload["wash_sale_chains"]
+        if chain.get("symbol") == "SOFI"
+    ]
+    assert sofi_chains
+    assert all(chain["reconcile_status"] == "not_compared" for chain in sofi_chains)
+    assert all(not needs_code_w(chain) for chain in sofi_chains)
+    assert all(not chain.get("code_w_line") for chain in sofi_chains)
+    assert payload["coverage_note"] == _INCOMPLETE
+    assert _INCOMPLETE in packet_plain_text(payload)
+    assert _INCOMPLETE in same_year_compare_plain_text(payload)
+    compared = {row["key"] for row in payload["account_compares"]}
+    assert "other" not in compared
+    assert "individual" in compared
+    code_page = code_w_plain_text(payload)
+    assert "SOFI" not in code_page
+    assert "Other" not in code_page
+    pdf = render_packet_pdf(payload)
+    assert _INCOMPLETE.encode() in pdf
+    assert b"SOFI" not in pdf.split(b"Form 8949 code W")[-1]
