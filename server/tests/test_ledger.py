@@ -211,8 +211,12 @@ class TestHelpers:
         assert is_trusted_sample_csv_bytes(canonical_csv.replace(b"\n", b"\r\n"))
         assert not is_trusted_sample_csv_bytes(csv + b"modified")
         assert is_trusted_in_app_sample(csv, pdf)
+        assert is_trusted_in_app_sample(csv, pdf, account_pdfs=[pdf])
         assert not is_trusted_in_app_sample(csv, b"%PDF-1.4 not-the-fixture")
         assert not is_trusted_in_app_sample(b"Activity Date,not-sample\n", pdf)
+        assert not is_trusted_in_app_sample(
+            csv, pdf, account_pdfs=[b"%PDF-1.4 not-the-fixture"]
+        )
 
     def test_touching_dates_are_not_a_gap(self):
         prior = [_txn("2026-01-01")]

@@ -239,6 +239,9 @@ export const ANALYZE_TIMEOUT_MS = 60_000;
 export const ANALYZE_TIMEOUT_MESSAGE =
   "The first upload can take up to a minute while the analysis service starts. Analysis timed out. Please try again in a few minutes.";
 
+export const GUEST_ANALYZE_RATE_LIMIT_MESSAGE =
+  "Too many tries. Wait a minute and try again.";
+
 function isAbortError(error: unknown): boolean {
   return (
     (error instanceof DOMException && error.name === "AbortError") ||
@@ -280,6 +283,9 @@ async function analyzePortfolio(
 
     if (!response.ok) {
       const errorData = await response.json().catch(() => null);
+      if (response.status === 429) {
+        throw new Error(GUEST_ANALYZE_RATE_LIMIT_MESSAGE);
+      }
       throw new Error(
         messageFromApiErrorBody(errorData) ||
           analysisFailureFallback(response.status, response.statusText),
@@ -773,6 +779,9 @@ export function getAnalysisErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     const fromMessage = usableErrorText(error.message);
     if (fromMessage) {
+      if (/too many/i.test(fromMessage)) {
+        return GUEST_ANALYZE_RATE_LIMIT_MESSAGE;
+      }
       if (/failed to fetch|network|econnrefused/i.test(fromMessage)) {
         return "Could not reach the analysis service. Please try again in a few minutes.";
       }

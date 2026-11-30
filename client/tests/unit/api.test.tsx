@@ -1162,6 +1162,40 @@ describe("api hooks", () => {
   });
 
   describe("analyzePortfolio error message paths", () => {
+    it("shows a rate-limit message when analyze returns 429", async () => {
+      const file = new File(["content"], "test.csv", { type: "text/csv" });
+
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: "Too Many Requests",
+        json: async () => ({
+          detail:
+            "Too many guest analyses from this network. Sign in or try again later.",
+        }),
+      } as Response);
+
+      const wrapper = createWrapper();
+      const { result } = renderHook(() => useAnalyzePortfolio(), { wrapper });
+
+      await act(async () => {
+        result.current.mutate({ file });
+      });
+
+      await waitFor(() => {
+        expect(result.current.isError).toBe(true);
+      });
+      expect(result.current.error?.message).toBe(
+        "Too many tries. Wait a minute and try again.",
+      );
+      expect(getAnalysisErrorMessage(result.current.error)).toBe(
+        "Too many tries. Wait a minute and try again.",
+      );
+      expect(getAnalysisErrorMessage(result.current.error)).not.toMatch(
+        /could not reach the analysis service/i,
+      );
+    });
+
     it("uses detail.message when error body has nested message", async () => {
       const file = new File(["content"], "test.csv", { type: "text/csv" });
 
@@ -1273,6 +1307,16 @@ describe("api hooks", () => {
   describe("getAnalysisErrorMessage", () => {
     it("returns a generic message for non-Error values", () => {
       expect(getAnalysisErrorMessage("nope")).toBe("An error occurred");
+    });
+
+    it("does not treat a guest rate limit as an unreachable service", () => {
+      const message = getAnalysisErrorMessage(
+        new Error(
+          "Too many guest analyses from this network. Sign in or try again later.",
+        ),
+      );
+      expect(message).toBe("Too many tries. Wait a minute and try again.");
+      expect(message).not.toMatch(/could not reach the analysis service/i);
     });
 
     it("hides local developer instructions from network errors", () => {

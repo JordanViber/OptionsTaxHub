@@ -6,6 +6,7 @@ import type {
   AccountReconcile,
   LotMatchReport,
   LotMatchRow,
+  LotMatchStatus,
   RealizedSummary,
   Supplemental1099Summary,
   WashSaleChain,
@@ -69,6 +70,35 @@ function lotFilterId(status: string): Exclude<LotFilterId, "all"> {
   return "unmatched";
 }
 
+function lotMatchStatusLabel(status: LotMatchStatus): string {
+  switch (status) {
+    case "matched":
+      return "Matched";
+    case "matched_settlement_gap":
+      return "Settlement date differs";
+    case "1099_only":
+      return "On the 1099 only";
+    case "csv_only":
+      return "In the export only";
+    default: {
+      const unexpected: never = status;
+      return unexpected;
+    }
+  }
+}
+
+function lotStatusChip(status: LotMatchRow["status"]): string {
+  if (
+    status === "matched" ||
+    status === "matched_settlement_gap" ||
+    status === "1099_only" ||
+    status === "csv_only"
+  ) {
+    return lotMatchStatusLabel(status);
+  }
+  return status;
+}
+
 function formatLotDate(value: string | null | undefined): string {
   if (!value) {
     return "—";
@@ -94,7 +124,7 @@ function LotRowCard({ row }: Readonly<{ row: LotMatchRow }>) {
         <Typography variant="body2" sx={{ fontWeight: 700 }}>
           {row.symbol || "UNKNOWN"}
         </Typography>
-        <Chip size="small" label={row.status} />
+        <Chip size="small" label={lotStatusChip(row.status)} />
       </Stack>
       <Typography variant="caption" sx={{ display: "block", color: "text.primary" }}>
         1099 sold {formatLotDate(row.date_sold_1099)} · export{" "}
