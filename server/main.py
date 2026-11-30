@@ -1600,6 +1600,83 @@ def _merged_same_year_1099(
     )
 
 
+def _taxable_upload_labels(
+    labeled_parts: list[tuple[bytes, str]] | None,
+) -> list[str]:
+    seen: list[str] = []
+    for _raw, label in labeled_parts or []:
+        if not label or is_ira_account(label) or label in seen:
+            continue
+        seen.append(label)
+    return seen
+
+
+def _covered_1099_labels(
+    labeled: dict[str, Supplemental1099Summary],
+    tax_year: int,
+) -> set[str]:
+    return {
+        label
+        for label, summary in labeled.items()
+        if summary.tax_year == tax_year and not is_ira_account(label)
+    }
+
+
+def _rows_for_accounts(rows, labels: set[str]):
+    return [
+        row
+        for row in rows
+        if (getattr(row, "account_label", None) or "") in labels
+    ]
+
+
+def _lot_match_for_summary(
+    summary: Supplemental1099Summary | None,
+    events: list[RealizedEvent],
+    analysis_tax_year: int | None,
+    warnings: list[str],
+) -> LotMatchReport | None:
+    if summary is None:
+        return None
+    report = match_1099b_lots(
+        summary.lots,
+        events,
+        form_1099_tax_year=summary.tax_year,
+        analysis_tax_year=analysis_tax_year,
+        short_term_proceeds=summary.short_term_proceeds,
+        long_term_proceeds=summary.long_term_proceeds,
+        short_term_cost_basis=summary.short_term_cost_basis,
+        long_term_cost_basis=summary.long_term_cost_basis,
+        short_term_wash=summary.short_term_wash_sale_disallowed,
+        long_term_wash=summary.long_term_wash_sale_disallowed,
+    )
+    if report is not None and not report.totals_ok:
+        warnings.append(
+            "Parsed 1099-B lots do not sum to the broker ST/LT totals. "
+            "Summary totals are unchanged; lot rows are still listed."
+        )
+    return report
+
+
+def _unique_chain_ids(chains):
+    seen: set[str] = set()
+    unique = []
+    for chain in chains:
+        chain_id = chain.chain_id
+        if chain_id in seen:
+            suffix = 2
+            while f"{chain.chain_id}:{suffix}" in seen:
+                suffix += 1
+            chain_id = f"{chain.chain_id}:{suffix}"
+            hops = list(chain.hops)
+            if hops:
+                hops[0] = hops[0].model_copy(update={"hop_id": chain_id})
+            chain = chain.model_copy(update={"chain_id": chain_id, "hops": hops})
+        seen.add(chain_id)
+        unique.append(chain)
+    return unique
+
+
 def _normalize_merge_mode(value: object) -> str:
     raw = str(value or "auto").strip().lower()
     return "replace" if raw == "replace" else "auto"
@@ -2187,40 +2264,77 @@ async def _run_portfolio_analysis(
         summary.activity_last_date = activity_book.last_activity_date
         summary.activity_transaction_count = activity_book.transaction_count
 
+    year = tax_profile.tax_year or 2026
+    taxable_labels = _taxable_upload_labels(labeled_parts)
+    covered = _covered_1099_labels(labeled_1099s, year)
+    partial = (
+        supplemental_1099_summary is None
+        and bool(covered)
+        and any(label not in covered for label in taxable_labels)
+    )
     lot_match_report = None
-    chain_summary = supplemental_1099_summary or _merged_same_year_1099(
-        list(labeled_1099s.values()),
-        tax_profile.tax_year or 2026,
-    )
-    if chain_summary is not None:
-        lot_match_report = match_1099b_lots(
-            chain_summary.lots,
-            realized_events,
-            form_1099_tax_year=chain_summary.tax_year,
-            analysis_tax_year=tax_profile.tax_year,
-            short_term_proceeds=chain_summary.short_term_proceeds,
-            long_term_proceeds=chain_summary.long_term_proceeds,
-            short_term_cost_basis=chain_summary.short_term_cost_basis,
-            long_term_cost_basis=chain_summary.long_term_cost_basis,
-            short_term_wash=chain_summary.short_term_wash_sale_disallowed,
-            long_term_wash=chain_summary.long_term_wash_sale_disallowed,
+    if partial:
+        # A 1099 for some taxable accounts is not the whole book. Sales on
+        # the accounts without one stay not_compared, not missing from Form 8949.
+        covered_summary = _merged_same_year_1099(
+            [labeled_1099s[label] for label in taxable_labels if label in covered],
+            year,
         )
-        if lot_match_report is not None and not lot_match_report.totals_ok:
-            all_warnings.append(
-                "Parsed 1099-B lots do not sum to the broker ST/LT totals. "
-                "Summary totals are unchanged; lot rows are still listed."
+        covered_events = _rows_for_accounts(realized_events, covered)
+        covered_report = _lot_match_for_summary(
+            covered_summary,
+            covered_events,
+            tax_profile.tax_year,
+            all_warnings,
+        )
+        covered_chains = build_wash_sale_chains(
+            transactions=_rows_for_accounts(transactions, covered),
+            wash_sale_flags=_rows_for_accounts(wash_sale_flags, covered),
+            realized_events=covered_events,
+            tax_lots=_rows_for_accounts(tax_lots, covered),
+            supplemental=covered_summary,
+            lot_match_report=covered_report,
+            tax_year=tax_profile.tax_year,
+        )
+        other_labels = {
+            (getattr(row, "account_label", None) or "")
+            for row in (
+                *transactions,
+                *realized_events,
+                *wash_sale_flags,
+                *tax_lots,
             )
-
-    # Display-only. Does not rewrite flags, lots, or realized totals.
-    wash_sale_chains = build_wash_sale_chains(
-        transactions=transactions,
-        wash_sale_flags=wash_sale_flags,
-        realized_events=realized_events,
-        tax_lots=tax_lots,
-        supplemental=chain_summary,
-        lot_match_report=lot_match_report,
-        tax_year=tax_profile.tax_year,
-    )
+        } - covered
+        other_chains = build_wash_sale_chains(
+            transactions=_rows_for_accounts(transactions, other_labels),
+            wash_sale_flags=_rows_for_accounts(wash_sale_flags, other_labels),
+            realized_events=_rows_for_accounts(realized_events, other_labels),
+            tax_lots=_rows_for_accounts(tax_lots, other_labels),
+            supplemental=None,
+            lot_match_report=None,
+            tax_year=tax_profile.tax_year,
+        )
+        wash_sale_chains = _unique_chain_ids(covered_chains + other_chains)
+    else:
+        chain_summary = supplemental_1099_summary or _merged_same_year_1099(
+            list(labeled_1099s.values()),
+            year,
+        )
+        lot_match_report = _lot_match_for_summary(
+            chain_summary,
+            realized_events,
+            tax_profile.tax_year,
+            all_warnings,
+        )
+        wash_sale_chains = build_wash_sale_chains(
+            transactions=transactions,
+            wash_sale_flags=wash_sale_flags,
+            realized_events=realized_events,
+            tax_lots=tax_lots,
+            supplemental=chain_summary,
+            lot_match_report=lot_match_report,
+            tax_year=tax_profile.tax_year,
+        )
     wash_sale_chains = stamp_chain_accounts(wash_sale_chains, transactions)
     cross_account_chains = build_cross_account_chains(
         transactions,

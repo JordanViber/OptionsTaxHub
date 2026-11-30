@@ -463,6 +463,45 @@ def test_account_1099_does_not_replace_the_csv_name(monkeypatch):
     assert supplemental.tax_year == 2026
 
 
+_OTHER_WASH = b"""Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount
+03/02/2026,03/02/2026,03/04/2026,SOFI,SoFi,Buy,10,20.00,-200.00
+04/01/2026,04/01/2026,04/03/2026,SOFI,SoFi,Sell,10,10.00,100.00
+04/02/2026,04/02/2026,04/04/2026,SOFI,SoFi,Buy,10,10.00,-100.00
+"""
+
+
+def test_partial_account_1099_does_not_call_the_other_book_unreported(monkeypatch):
+    _stub_prices(monkeypatch)
+    built: list = []
+    real_build = main.build_wash_sale_chains
+
+    def spy_build(**kwargs):
+        chains = real_build(**kwargs)
+        built.extend(chains)
+        return chains
+
+    monkeypatch.setattr("main.build_wash_sale_chains", spy_build)
+    _analyze(
+        [
+            ("file", ("book.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
+            ("extra_files", ("other.csv", _OTHER_WASH, "text/csv")),
+            ("account_labels", (None, "individual")),
+            ("account_labels", (None, "other")),
+            (
+                "account_1099s",
+                ("form-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+            ("account_1099_labels", (None, "individual")),
+        ]
+    )
+    sofi = [chain for chain in built if chain.symbol == "SOFI"]
+    amd = [chain for chain in built if chain.symbol == "AMD"]
+    assert sofi
+    assert all(chain.reconcile_status != "not_on_1099" for chain in sofi)
+    assert all(needs_code_w(chain) is False for chain in sofi)
+    assert any(chain.reconcile_status == "matches" for chain in amd)
+
+
 def test_more_than_six_account_1099s_is_rejected(monkeypatch):
     _stub_prices(monkeypatch)
     main.reset_guest_analyze_quota()
