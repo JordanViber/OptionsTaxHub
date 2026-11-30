@@ -281,6 +281,7 @@ def build_account_reconciles(
     legacy_1099: Supplemental1099Summary | None,
     labeled_1099s: dict[str, Supplemental1099Summary] | None = None,
     lot_match_report: LotMatchReport | None = None,
+    assigned_1099s: dict[str, Supplemental1099Summary] | None = None,
 ) -> list[AccountReconcile]:
     """Combined plus one tab per account. Empty unless two exports were labeled."""
     labels = [label for label in (upload_labels or []) if label]
@@ -294,14 +295,22 @@ def build_account_reconciles(
     iras = [label for label in seen if is_ira_account(label)]
     order = taxable + iras
     labeled = labeled_1099s or {}
-    assigned = _assign_summaries(
-        order,
-        legacy_1099,
-        labeled,
-        lot_match_report,
-        realized_events,
-        tax_year,
-    )
+    if assigned_1099s is None:
+        assigned = _assign_summaries(
+            order,
+            legacy_1099,
+            labeled,
+            lot_match_report,
+            realized_events,
+            tax_year,
+        )
+    else:
+        # The merged report includes labeled matches and would drop this leftover.
+        assigned = {
+            label: summary
+            for label, summary in assigned_1099s.items()
+            if _comparable(summary, tax_year) is not None
+        }
     taxable_summaries = [assigned[label] for label in taxable if label in assigned]
     missing_1099 = [label for label in taxable if label not in assigned]
     comparable_legacy = _comparable(legacy_1099, tax_year)

@@ -898,8 +898,15 @@ def packet_plain_text(payload: dict[str, Any]) -> str:
     if payload.get("form_1099_applied"):
         year = payload.get("form_1099_tax_year")
         lines.append(f"1099 tax year: {year if year is not None else 'unknown'}")
-        lines.append(f"Short-term proceeds: {_money(payload.get('short_term_proceeds') or 0)}")
-        lines.append(f"Long-term proceeds: {_money(payload.get('long_term_proceeds') or 0)}")
+        scope = ", listed accounts only" if payload.get("coverage_note") else ""
+        lines.append(
+            "Short-term proceeds"
+            f"{scope}: {_money(payload.get('short_term_proceeds') or 0)}"
+        )
+        lines.append(
+            "Long-term proceeds"
+            f"{scope}: {_money(payload.get('long_term_proceeds') or 0)}"
+        )
         lines.append(
             "Wash-sale disallowed (1099): "
             f"{_money(payload.get('wash_sale_disallowed_1099') or 0)}"

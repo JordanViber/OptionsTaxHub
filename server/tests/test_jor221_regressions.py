@@ -38,6 +38,7 @@ from year_close_packet import (
     build_packet_payload,
     code_w_plain_text,
     export_realized_totals,
+    get_payload,
     packet_plain_text,
     render_packet_pdf,
     same_year_compare_plain_text,
@@ -564,7 +565,10 @@ def test_same_1099_uploaded_twice_is_not_applied_to_the_other_account():
     assert payload["short_term_net_gain"] == pytest.approx(-100)
     assert payload["coverage_note"] == _INCOMPLETE
     assert {row["key"] for row in payload["account_compares"]} == {"individual"}
-    assert "Not every taxable account" in packet_plain_text(payload)
+    text = packet_plain_text(payload)
+    assert "Not every taxable account" in text
+    assert "Short-term proceeds, listed accounts only:" in text
+    assert "Short-term proceeds:" not in text
 
 
 def test_legacy_pdf_is_not_copied_onto_a_leftover_account():
@@ -1019,10 +1023,15 @@ def test_packet_partial_coverage_uses_the_covered_1099(monkeypatch):
         individual["export_wash"]
     )
     assert _INCOMPLETE in text
+    assert "Short-term proceeds, listed accounts only:" in text
+    assert "Long-term proceeds, listed accounts only:" in text
+    assert "Short-term proceeds:" not in text
     assert _INCOMPLETE in same_year_compare_plain_text(payload)
     assert "Individual:" in text
     assert "Other/agentic:" not in text
-    assert b"Not every taxable account has a 1099" in render_packet_pdf(payload)
+    pdf = render_packet_pdf(payload)
+    assert b"Not every taxable account has a 1099" in pdf
+    assert b"Short-term proceeds, listed accounts only:" in pdf
 
 
 def test_packet_export_excludes_ira_loss(monkeypatch):
@@ -1273,7 +1282,10 @@ def test_saved_other_account_is_not_checked_against_the_new_1099(monkeypatch):
     assert all(not needs_code_w(chain) for chain in sofi_chains)
     assert all(not chain.get("code_w_line") for chain in sofi_chains)
     assert payload["coverage_note"] == _INCOMPLETE
-    assert _INCOMPLETE in packet_plain_text(payload)
+    text = packet_plain_text(payload)
+    assert _INCOMPLETE in text
+    assert "Short-term proceeds, listed accounts only:" in text
+    assert "Short-term proceeds:" not in text
     assert _INCOMPLETE in same_year_compare_plain_text(payload)
     compared = {row["key"] for row in payload["account_compares"]}
     assert "other" not in compared
@@ -1284,3 +1296,167 @@ def test_saved_other_account_is_not_checked_against_the_new_1099(monkeypatch):
     pdf = render_packet_pdf(payload)
     assert _INCOMPLETE.encode() in pdf
     assert b"SOFI" not in pdf.split(b"Form 8949 code W")[-1]
+
+
+def _text_pdf(text: str) -> bytes:
+    lines = text.split("\n")
+    commands = ["BT", "/F1 10 Tf", "36 760 Td"]
+    for index, line in enumerate(lines):
+        escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        if index:
+            commands.append("0 -14 Td")
+        commands.append(f"({escaped}) Tj")
+    commands.append("ET")
+    stream = "\n".join(commands).encode("latin-1")
+    bodies = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        (
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+        ),
+        f"<< /Length {len(stream)} >>\nstream\n".encode() + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for number, body in enumerate(bodies, start=1):
+        offsets.append(len(out))
+        out += f"{number} 0 obj\n".encode() + body + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(bodies) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for offset in offsets:
+        out += f"{offset:010d} 00000 n \n".encode()
+    out += (
+        f"trailer << /Size {len(bodies) + 1} /Root 1 0 R >>\n"
+        f"startxref\n{xref}\n%%EOF\n"
+    ).encode()
+    return bytes(out)
+
+
+def _form_1099(symbol: str, proceeds: str, cost: str, wash: str, net: str) -> bytes:
+    return _text_pdf(
+        "\n".join(
+            [
+                "Enclosed is your 2026 Consolidated Tax Statement",
+                "Robinhood",
+                f"Total Short-term {proceeds} {cost} 0.00 {wash} {net}",
+                "Total Long-term 0.00 0.00 0.00 0.00 0.00",
+                (
+                    f"{symbol} 10 sh sold 03/02/2026 settled 03/04/2026 "
+                    f"proceeds {proceeds} cost {cost} wash {wash}"
+                ),
+            ]
+        )
+    )
+
+
+_AAPL_BOOK = b"""Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount
+03/02/2026,03/02/2026,03/04/2026,AAPL,Apple,Buy,10,100.00,-1000.00
+03/02/2026,03/02/2026,03/04/2026,AAPL,Apple,Sell,10,90.00,900.00
+"""
+
+_SOFI_BOOK = b"""Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount
+03/02/2026,03/02/2026,03/04/2026,SOFI,SoFi,Buy,10,100.00,-1000.00
+03/02/2026,03/02/2026,03/04/2026,SOFI,SoFi,Sell,10,96.00,960.00
+"""
+
+
+def test_leftover_general_1099_stays_on_the_packet_proceeds_line(monkeypatch):
+    """Other's own PDF plus Individual's general-slot 1099 is $1,860, not $960."""
+    _stub_prices(monkeypatch)
+    monkeypatch.delenv("SEASON_UNLOCK", raising=False)
+    body = _analyze(
+        [
+            ("file", ("individual.csv", _AAPL_BOOK, "text/csv")),
+            ("extra_files", ("other.csv", _SOFI_BOOK, "text/csv")),
+            ("account_labels", (None, "individual")),
+            ("account_labels", (None, "other")),
+            (
+                "supplemental_1099",
+                ("individual-1099.pdf", _form_1099("AAPL", "900.00", "1,000.00", "0.00", "(100.00)"), "application/pdf"),
+            ),
+            (
+                "account_1099s",
+                ("other-1099.pdf", _form_1099("SOFI", "960.00", "1,000.00", "0.00", "(40.00)"), "application/pdf"),
+            ),
+            ("account_1099_labels", (None, "other")),
+        ]
+    )
+    rows = _rows_by_key(body)
+    assert rows["individual"]["status"] == "matches"
+    assert rows["individual"]["broker_short_term"] == pytest.approx(-100)
+    assert rows["other"]["status"] == "matches"
+    assert rows["other"]["broker_short_term"] == pytest.approx(-40)
+    assert rows["combined"]["status"] == "matches"
+    assert rows["combined"]["broker_short_term"] == pytest.approx(-140)
+    assert rows["combined"]["note"] == ""
+    payload = build_packet_payload(body)
+    text = packet_plain_text(payload)
+    assert "Short-term proceeds: $1,860.00" in text
+    assert "Short-term proceeds: $960.00" not in text
+    assert "listed accounts only" not in text
+    assert "Individual:" in text
+    assert "Other/agentic:" in text
+    assert b"Short-term proceeds: $1,860.00" in render_packet_pdf(payload)
+
+
+def test_sample_plus_account_pdf_does_not_return_paid_detail(monkeypatch):
+    """A free user who adds their own account 1099 is not the in-app sample."""
+    _stub_prices(monkeypatch)
+    monkeypatch.delenv("SEASON_UNLOCK", raising=False)
+    account_pdf = _text_pdf(
+        "\n".join(
+            [
+                "Enclosed is your 2026 Consolidated Tax Statement",
+                "Robinhood",
+                "Total Short-term 1,200.00 1,500.00 0.00 111.00 (189.00)",
+                "Total Long-term 0.00 0.00 0.00 0.00 0.00",
+                (
+                    "AMD 10 sh sold 07/15/2026 settled 07/17/2026 "
+                    "proceeds 1,200.00 cost 1,500.00 wash 111.00"
+                ),
+            ]
+        )
+    )
+    main.reset_guest_analyze_quota()
+    client = TestClient(main.app)
+    response = client.post(
+        "/api/portfolio/analyze?filing_status=single&estimated_income=75000&tax_year=2026",
+        files=[
+            ("file", ("sample-robinhood-transactions.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
+            ("account_labels", (None, "individual")),
+            (
+                "supplemental_1099",
+                ("sample-robinhood-1099-2026.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+            ("account_1099s", ("account-1099.pdf", account_pdf, "application/pdf")),
+            ("account_1099_labels", (None, "individual")),
+        ],
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["sample_run"] is False
+    assert body["packet_unlocked"] is False
+    report = body["lot_match_report"]
+    assert report["matched"] == []
+    assert report["gap"] == []
+    assert report["unmatched"] == []
+    assert (
+        report["matched_count"] + report["gap_count"] + report["unmatched_count"]
+        >= 1
+    )
+    assert body["wash_sale_chains"] == []
+    assert (body.get("supplemental_1099") or {}).get("lots") == []
+    assert "The 1099 shows $111.00" not in response.text
+    assert "form_1099_wash" not in response.text
+    stored = get_payload(body["analysis_id"])
+    assert stored is not None
+    amd = next(
+        chain
+        for chain in stored["wash_sale_chains"]
+        if chain.get("symbol") == "AMD"
+    )
+    assert amd["hops"][0]["form_1099_wash"] == pytest.approx(111)
+    assert "The 1099 shows $111.00" in amd["code_w_line"]

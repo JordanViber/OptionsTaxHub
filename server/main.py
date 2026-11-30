@@ -2267,6 +2267,7 @@ async def _run_portfolio_analysis(
         contents,
         supplemental_bytes,
         extra_csvs,
+        [data for data, _pdf_name, _label in (account_1099_parts or [])],
     )
     csv_as_of = _csv_price_as_of(transactions, tax_lots)
     price_quotes: list[Quote] = []
@@ -2467,6 +2468,7 @@ async def _run_portfolio_analysis(
         supplemental_1099_summary,
         labeled_1099s,
         lot_match_report,
+        assigned_1099s=assigned,
     )
 
     analysis_id = str(uuid.uuid4())
