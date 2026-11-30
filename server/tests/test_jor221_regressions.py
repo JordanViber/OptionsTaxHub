@@ -32,7 +32,13 @@ from models import (
     WashSaleFlag,
 )
 from wash_sale import detect_wash_sales
-from year_close_packet import code_w_plain_text, render_packet_pdf
+from year_close_packet import (
+    build_packet_payload,
+    code_w_plain_text,
+    packet_plain_text,
+    render_packet_pdf,
+    same_year_compare_plain_text,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_CSV = REPO_ROOT / "client" / "public" / "sample-robinhood-transactions.csv"
@@ -681,6 +687,100 @@ def test_labeled_1099_is_not_overridden_by_a_single_1099(monkeypatch):
         for chain in prior_built
         if chain.symbol == "AMD"
     )
+
+
+_HOOD_WASH = b"""Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount
+03/02/2026,03/02/2026,03/04/2026,HOOD,Robinhood Markets,Buy,10,40.00,-400.00
+04/01/2026,04/01/2026,04/03/2026,HOOD,Robinhood Markets,Sell,10,30.00,300.00
+04/02/2026,04/02/2026,04/04/2026,HOOD,Robinhood Markets,Buy,10,30.00,-300.00
+"""
+
+
+def test_unmapped_single_1099_still_covers_the_book(monkeypatch):
+    """Off-year labeled PDFs must not drop a same-year single 1099."""
+    _stub_prices(monkeypatch)
+    monkeypatch.setattr(
+        "main.fetch_current_prices",
+        lambda symbols, fb=None, allow_network=True: (
+            {
+                symbol.upper(): SAMPLE_FIXTURE_PRICES.get(symbol.upper(), 10.0)
+                for symbol in symbols
+            },
+            [],
+        ),
+    )
+    real_parse = main._parse_supplemental_1099_summary
+
+    def parse_prior_name(data, filename, symbols, expected_previous_year):
+        summary = real_parse(data, filename, symbols, expected_previous_year)
+        if str(filename or "").startswith("prior-"):
+            return summary.model_copy(update={"tax_year": 2025})
+        return summary
+
+    monkeypatch.setattr("main._parse_supplemental_1099_summary", parse_prior_name)
+    body, built = _chains_for(
+        monkeypatch,
+        [
+            ("file", ("book.csv", _OTHER_WASH, "text/csv")),
+            ("extra_files", ("other.csv", _HOOD_WASH, "text/csv")),
+            ("account_labels", (None, "individual")),
+            ("account_labels", (None, "other")),
+            (
+                "supplemental_1099",
+                ("current-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+            (
+                "account_1099s",
+                ("prior-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+            ("account_1099_labels", (None, "individual")),
+        ],
+        main.build_wash_sale_chains,
+    )
+    sofi = [chain for chain in built if chain.symbol == "SOFI"]
+    assert sofi
+    assert all(chain.reconcile_status == "not_on_1099" for chain in sofi)
+    assert body["lot_match_report"] is not None
+    by_key = {row["key"]: row for row in body["account_reconciles"]}
+    assert by_key["combined"]["form_broker_name"] == "Robinhood"
+    assert by_key["combined"]["form_tax_year"] == 2026
+    assert by_key["individual"]["form_broker_name"] is None
+    assert by_key["other"]["form_broker_name"] is None
+
+
+def test_packet_prints_a_per_account_only_1099(monkeypatch):
+    _stub_prices(monkeypatch)
+    body = _analyze(
+        [
+            ("file", ("book.csv", SAMPLE_CSV.read_bytes(), "text/csv")),
+            ("extra_files", ("other.csv", _OTHER_WASH, "text/csv")),
+            ("account_labels", (None, "individual")),
+            ("account_labels", (None, "other")),
+            (
+                "account_1099s",
+                ("form-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+            ("account_1099_labels", (None, "individual")),
+            (
+                "account_1099s",
+                ("other-1099.pdf", SAMPLE_1099.read_bytes(), "application/pdf"),
+            ),
+            ("account_1099_labels", (None, "other")),
+        ]
+    )
+    assert body["supplemental_1099"]["tax_year"] == 2026
+    payload = build_packet_payload(body)
+    text = packet_plain_text(payload)
+    assert "No supplemental 1099 was applied" not in text
+    assert "Individual:" in text
+    assert "Other/agentic:" in text
+    assert payload["form_1099_applied"] is True
+    assert payload["same_year_compare"] is True
+    assert payload["wash_sale_disallowed_1099"] > 0
+    compare = same_year_compare_plain_text(payload)
+    assert "Individual:" in compare
+    assert "Other/agentic:" in compare
+    assert b"No supplemental 1099 was applied" not in render_packet_pdf(payload)
 
 
 def test_more_than_six_account_1099s_is_rejected(monkeypatch):

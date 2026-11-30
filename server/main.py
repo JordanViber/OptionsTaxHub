@@ -1615,6 +1615,31 @@ def _merged_same_year_1099(
     )
 
 
+def _stored_1099_summary(
+    legacy: Supplemental1099Summary | None,
+    labeled: dict[str, Supplemental1099Summary],
+    taxable_labels: list[str],
+    tax_year: int,
+) -> Supplemental1099Summary | None:
+    """Legacy PDF, or the merged per-account PDFs when every taxable account has one.
+
+    A partial set stays off this field. Combined is unscored in that case, and
+    the packet prints the accounts that do have a 1099.
+    """
+    if legacy is not None:
+        return legacy
+    if not taxable_labels:
+        return None
+    same_year = [
+        labeled[label]
+        for label in taxable_labels
+        if label in labeled and labeled[label].tax_year == tax_year
+    ]
+    if len(same_year) != len(taxable_labels):
+        return None
+    return _merged_same_year_1099(same_year, tax_year)
+
+
 def _taxable_upload_labels(
     labeled_parts: list[tuple[bytes, str]] | None,
 ) -> list[str]:
@@ -2386,7 +2411,14 @@ async def _run_portfolio_analysis(
         else:
             # Labeled PDFs stay on their own accounts. The single PDF is
             # included only when it was mapped onto an account that had none.
+            # When nothing maps, a same-year single 1099 still covers the book.
             chain_summary = _merged_same_year_1099(covered_summaries, year)
+            if (
+                chain_summary is None
+                and supplemental_1099_summary is not None
+                and supplemental_1099_summary.tax_year == year
+            ):
+                chain_summary = supplemental_1099_summary
         lot_match_report = _lot_match_for_summary(
             chain_summary,
             realized_events,
@@ -2434,7 +2466,12 @@ async def _run_portfolio_analysis(
         harvest_checks=harvest_checks,
         summary=summary,
         tax_profile=tax_profile,
-        supplemental_1099=supplemental_1099_summary,
+        supplemental_1099=_stored_1099_summary(
+            supplemental_1099_summary,
+            labeled_1099s,
+            taxable_labels,
+            year,
+        ),
         lot_match_report=lot_match_report,
         analysis_id=analysis_id,
         activity_book=activity_book,

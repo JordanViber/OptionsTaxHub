@@ -246,14 +246,12 @@ function crossAccountChains(
 
 function AccountReconcileView({
   rows,
-  summary,
   analysisTaxYear,
   lotMatchReport,
   locked,
   chains,
 }: Readonly<{
   rows: AccountReconcile[];
-  summary: Supplemental1099Summary | null;
   analysisTaxYear: number | null;
   lotMatchReport: LotMatchReport | null;
   locked: boolean;
@@ -301,7 +299,6 @@ function AccountReconcileView({
             row={selected}
             lotMatchReport={selected.kind === "combined" ? lotMatchReport : null}
             locked={locked}
-            summary={summary}
             analysisTaxYear={analysisTaxYear}
           />
         )}
@@ -332,21 +329,30 @@ function AccountReconcileView({
   );
 }
 
+function accountFormLine(
+  row: AccountReconcile,
+  analysisTaxYear: number | null,
+): string | null {
+  if (row.status === "no_1099" || row.kind === "ira") return null;
+  const broker = row.form_broker_name;
+  if (!broker) return null;
+  if (!isSameYear1099Compare(row.form_tax_year, analysisTaxYear)) return null;
+  return `Using ${broker} 1099 PDF for tax year ${row.form_tax_year} — same year as this export.`;
+}
+
 function AccountTotals({
   row,
   lotMatchReport,
   locked,
-  summary,
   analysisTaxYear,
 }: Readonly<{
   row: AccountReconcile;
   lotMatchReport: LotMatchReport | null;
   locked: boolean;
-  summary: Supplemental1099Summary | null;
   analysisTaxYear: number | null;
 }>) {
   const status = reconcileStatusLabel(row.status);
-  const sameYear = isSameYear1099Compare(summary?.tax_year, analysisTaxYear);
+  const formLine = accountFormLine(row, analysisTaxYear);
   return (
     <Stack spacing={1.25}>
       {row.note ? (
@@ -354,10 +360,9 @@ function AccountTotals({
           {row.note}
         </Typography>
       ) : null}
-      {summary && sameYear && row.status !== "no_1099" ? (
-        <Typography variant="body2">
-          Using {summary.broker_name || "broker"} 1099 PDF for tax year{" "}
-          {summary.tax_year ?? "unknown"} — same year as this export.
+      {formLine ? (
+        <Typography variant="body2" data-testid="account-1099-source">
+          {formLine}
         </Typography>
       ) : null}
       {status ? (
@@ -477,7 +482,6 @@ export default function Supplemental1099InsightsPanel({
     return (
       <AccountReconcileView
         rows={accountReconciles}
-        summary={summary}
         analysisTaxYear={analysisTaxYear}
         lotMatchReport={lotMatchReport}
         locked={locked}

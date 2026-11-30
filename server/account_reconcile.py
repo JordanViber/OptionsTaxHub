@@ -181,6 +181,19 @@ def _assign_summaries(
     return assigned
 
 
+def _form_source(
+    summaries: list[Supplemental1099Summary],
+) -> tuple[str | None, int | None]:
+    """Broker and year when every summary is the same form. Mixed forms stay blank."""
+    if not summaries:
+        return None, None
+    names = {(summary.broker_name or "") for summary in summaries}
+    years = {summary.tax_year for summary in summaries}
+    if len(names) != 1 or len(years) != 1:
+        return None, None
+    return summaries[0].broker_name or "broker", summaries[0].tax_year
+
+
 def _row(
     *,
     key: str,
@@ -190,6 +203,8 @@ def _row(
     broker: tuple[float, float, float] | None,
     export: tuple[float, float, float] | None,
     note: str = "",
+    form_broker_name: str | None = None,
+    form_tax_year: int | None = None,
 ) -> AccountReconcile:
     status = None
     if kind != "ira" and export is not None and not (broker is None and note):
@@ -209,6 +224,8 @@ def _row(
         export_short_term=None if export_values is None else export_values[0],
         export_long_term=None if export_values is None else export_values[1],
         export_wash=None if export_values is None else export_values[2],
+        form_broker_name=None if broker_values is None else form_broker_name,
+        form_tax_year=None if broker_values is None else form_tax_year,
     )
 
 
@@ -245,13 +262,17 @@ def build_account_reconciles(
     missing_1099 = [label for label in taxable if label not in assigned]
     comparable_legacy = _comparable(legacy_1099, tax_year)
     combined_note = ""
+    form_summaries: list[Supplemental1099Summary] = []
     if taxable_summaries and missing_1099:
         combined_broker = None
         combined_note = _INCOMPLETE_NOTE
     elif taxable_summaries:
         combined_broker = _sum_brokers(taxable_summaries)
+        form_summaries = taxable_summaries
     else:
         combined_broker = _broker_tuple(comparable_legacy)
+        if comparable_legacy is not None:
+            form_summaries = [comparable_legacy]
     if combined_broker is None and not combined_note:
         sources: list[Supplemental1099Summary] = []
         if legacy_1099 is not None:
@@ -268,6 +289,7 @@ def build_account_reconciles(
         if not is_ira_account(getattr(flag, "account_label", None))
     ]
     combined_export = _export_tuple(realized_events, taxable_flags, tax_year)
+    combined_broker_name, combined_year = _form_source(form_summaries)
     rows = [
         _row(
             key="combined",
@@ -277,6 +299,8 @@ def build_account_reconciles(
             broker=combined_broker,
             export=combined_export,
             note=combined_note,
+            form_broker_name=combined_broker_name,
+            form_tax_year=combined_year,
         )
     ]
     for label in order:
@@ -308,6 +332,9 @@ def build_account_reconciles(
         if raw is None and len(taxable) == 1:
             raw = legacy_1099
         note = "" if label in assigned else _supplement_note(raw, tax_year)
+        form_name, form_year = _form_source(
+            [assigned[label]] if label in assigned else []
+        )
         rows.append(
             _row(
                 key=label,
@@ -317,6 +344,8 @@ def build_account_reconciles(
                 broker=_broker_tuple(assigned.get(label)),
                 export=_export_tuple(account_events, account_flags, tax_year),
                 note=note,
+                form_broker_name=form_name,
+                form_tax_year=form_year,
             )
         )
     return rows

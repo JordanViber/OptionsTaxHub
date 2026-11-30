@@ -593,6 +593,9 @@ class AccountReconcile(BaseModel):
     export_short_term: Optional[float] = None
     export_long_term: Optional[float] = None
     export_wash: Optional[float] = None
+    # Set when this row's broker totals come from one 1099. Mixed forms stay blank.
+    form_broker_name: Optional[str] = None
+    form_tax_year: Optional[int] = None
 
 
 class PortfolioAnalysis(BaseModel):

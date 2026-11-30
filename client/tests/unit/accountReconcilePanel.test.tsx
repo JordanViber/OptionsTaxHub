@@ -116,4 +116,54 @@ describe("per-account 1099 view", () => {
     expect(screen.queryByTestId("account-reconcile-status")).not.toBeInTheDocument();
     expect(screen.queryByTestId("account-cross-wash-qqq")).not.toBeInTheDocument();
   });
+
+  it("names the 1099 that supplied the selected tab", () => {
+    render(
+      <Supplemental1099InsightsPanel
+        summary={{ ...summary, broker_name: "Legacy Broker" }}
+        analysisTaxYear={2026}
+        accountReconciles={[
+          row({
+            key: "combined",
+            kind: "combined",
+            account_name: "Combined",
+            form_broker_name: "Robinhood",
+            form_tax_year: 2026,
+          }),
+          row({
+            key: "individual",
+            kind: "taxable",
+            account_name: "Individual",
+            account_label: "individual",
+            form_broker_name: "Schwab",
+            form_tax_year: 2026,
+          }),
+          row({
+            key: "other",
+            kind: "taxable",
+            account_name: "Other/agentic",
+            account_label: "other",
+            status: "no_1099",
+            broker_short_term: null,
+            broker_long_term: null,
+            broker_wash: null,
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("account-1099-source")).toHaveTextContent(
+      "Using Robinhood 1099 PDF for tax year 2026",
+    );
+    expect(screen.queryByText(/Legacy Broker/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("account-reconcile-tab-individual"));
+    expect(screen.getByTestId("account-1099-source")).toHaveTextContent(
+      "Using Schwab 1099 PDF for tax year 2026",
+    );
+    expect(screen.queryByText(/Legacy Broker/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Using Robinhood 1099 PDF/)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("account-reconcile-tab-other"));
+    expect(screen.queryByTestId("account-1099-source")).not.toBeInTheDocument();
+  });
 });

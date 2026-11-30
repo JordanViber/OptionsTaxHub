@@ -379,6 +379,8 @@ export interface AccountReconcile {
   export_short_term?: number | null;
   export_long_term?: number | null;
   export_wash?: number | null;
+  form_broker_name?: string | null;
+  form_tax_year?: number | null;
 }
 
 export interface PortfolioAnalysis {
