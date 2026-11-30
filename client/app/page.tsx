@@ -21,6 +21,7 @@ import {
   WASH_ACCOUNT_SCOPE_COPY,
   WASH_WINDOW_EXPLANATION,
 } from "@/lib/supplemental1099";
+import { YEAR_CLOSE_LEAD } from "@/lib/yearCloseNotes";
 import {
   rememberSampleIntent,
   rememberUploadIntent,
@@ -110,7 +111,14 @@ export default function LandingPage() {
                 lineHeight: 1.05,
               }}
             >
-              Your 1099 and your export will disagree.
+              {YEAR_CLOSE_LEAD}
+            </Typography>
+            <Typography
+              variant="body1"
+              data-testid="landing-accounts-note"
+              sx={{ mt: 2, maxWidth: 640, color: "text.secondary" }}
+            >
+              IRA and other accounts included.
             </Typography>
             <Typography
               sx={{
@@ -183,7 +191,7 @@ export default function LandingPage() {
             />
             <Feature
               title="Wash-sale radar"
-              body={`${WASH_WINDOW_EXPLANATION} Whole book, not options-only. ${WASH_ACCOUNT_SCOPE_COPY}`}
+              body={`${WASH_WINDOW_EXPLANATION} Whole book, not options-only. IRA and other accounts included. ${WASH_ACCOUNT_SCOPE_COPY}`}
             />
             <Feature
               title="Lot ledger"

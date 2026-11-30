@@ -7,6 +7,7 @@ import {
   type AccountExport,
   type AccountLabel,
   isAccountLabel,
+  isIraLabel,
 } from "@/lib/accountLabels";
 
 export default function AccountExportsField({
@@ -80,9 +81,13 @@ export default function AccountExportsField({
               const value = event.target.value;
               if (!isAccountLabel(value)) return;
               setExports((current) =>
-                current.map((row, rowIndex) =>
-                  rowIndex === index ? { ...row, label: value } : row,
-                ),
+                current.map((row, rowIndex) => {
+                  if (rowIndex !== index) return row;
+                  if (isIraLabel(value)) {
+                    return { file: row.file, label: value };
+                  }
+                  return { ...row, label: value };
+                }),
               );
             }}
             style={{ font: "inherit", padding: "4px 8px", maxWidth: "100%" }}
@@ -93,6 +98,25 @@ export default function AccountExportsField({
               </option>
             ))}
           </select>
+          {isIraLabel(item.label) ? null : (
+            <input
+              data-testid={`account-1099-${index}`}
+              aria-label={`1099-B PDF for ${item.file.name}`}
+              type="file"
+              accept=".pdf,application/pdf"
+              disabled={disabled}
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (!file) return;
+                setExports((current) =>
+                  current.map((row, rowIndex) =>
+                    rowIndex === index ? { ...row, form1099: file } : row,
+                  ),
+                );
+              }}
+            />
+          )}
           <Button
             size="small"
             disabled={disabled}
@@ -110,7 +134,13 @@ export default function AccountExportsField({
         size="small"
         data-testid="analyze-accounts"
         disabled={disabled || exports.length < 2}
-        onClick={() => onAnalyze(exports)}
+        onClick={() =>
+          onAnalyze(
+            exports.map(({ file, label, form1099 }) =>
+              form1099 ? { file, label, form1099 } : { file, label },
+            ),
+          )
+        }
         sx={{ alignSelf: "flex-start", textTransform: "none" }}
       >
         Analyze these accounts

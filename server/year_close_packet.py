@@ -17,6 +17,7 @@ from datetime import date, datetime
 from io import BytesIO
 from typing import Any, Optional
 
+from code_w import packet_code_w_lines
 from db import (
     _canonical_analysis_id,
     _canonical_analysis_uuid,
@@ -932,8 +933,17 @@ def _assemble_pdf(page_streams: list[bytes]) -> bytes:
     return out.getvalue()
 
 
+def code_w_plain_text(payload: dict[str, Any]) -> str:
+    """Code W rows stored beside the chains. Empty when there are none."""
+    lines = packet_code_w_lines(payload.get(WASH_SALE_CHAINS_SNAPSHOT_KEY))
+    if not lines:
+        return ""
+    return "Form 8949 code W\n" + "\n".join(lines)
+
+
 def render_packet_pdf(payload: dict[str, Any]) -> bytes:
     """Server-side PDF from the structured payload (no extra PDF library)."""
+    code_page = code_w_plain_text(payload)
     payload = _without_wash_sale_chains(payload)
     pages = [packet_plain_text(payload)]
     if payload.get("harvest_opportunities"):
@@ -942,6 +952,8 @@ def render_packet_pdf(payload: dict[str, Any]) -> bytes:
         pages.append(same_year_compare_plain_text(payload))
     if payload.get("lot_match_report"):
         pages.append(lot_match_plain_text(payload))
+    if code_page:
+        pages.append(code_page)
     streams: list[bytes] = []
     for page in pages:
         streams.extend(_page_streams_from_text(page))

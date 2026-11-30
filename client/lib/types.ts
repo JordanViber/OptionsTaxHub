@@ -181,6 +181,7 @@ export interface WashSaleChain {
   hops: WashSaleHop[];
   cross_account?: boolean;
   permanent_disallowance?: boolean;
+  code_w_line?: string;
 }
 
 // --- Tax Profile ---
@@ -362,6 +363,24 @@ export interface ActivityBookSummary {
   transactions?: unknown[];
 }
 
+export type AccountReconcileKind = "combined" | "taxable" | "ira";
+export type AccountReconcileStatus = "matches" | "gap" | "no_1099";
+
+export interface AccountReconcile {
+  key: string;
+  account_label?: string | null;
+  account_name: string;
+  kind: AccountReconcileKind;
+  status?: AccountReconcileStatus | null;
+  note?: string;
+  broker_short_term?: number | null;
+  broker_long_term?: number | null;
+  broker_wash?: number | null;
+  export_short_term?: number | null;
+  export_long_term?: number | null;
+  export_wash?: number | null;
+}
+
 export interface PortfolioAnalysis {
   positions: Position[];
   tax_lots: TaxLot[];
@@ -382,6 +401,10 @@ export interface PortfolioAnalysis {
   season_detail?: boolean;
   /** Free teaser. Per-event rows stay on wash_sale_chains and use the same gate. */
   cross_account_wash_count?: number;
+  /** Empty on a single-account upload, so the compare has no switcher. */
+  account_reconciles?: AccountReconcile[];
+  /** Free count. Rows follow the same gate as wash-sale chains. */
+  code_w_count?: number;
   /** Per-ticker replacement-buy check. Counts are free. Detail follows season unlock. */
   harvest_checks?: HarvestCheck[];
   disclaimer: string;

@@ -55,6 +55,7 @@ from year_close_packet import (
     get_payload,
     packet_payload_rows_match_counts,
     remember_analysis,
+    code_w_plain_text,
     render_packet_pdf,
     reset_packet_store,
     upsert_payload,
@@ -165,13 +166,15 @@ def _pdf_text_normalized(pdf_bytes: bytes) -> str:
 
 
 def _expected_packet_pdf_pages(payload: dict) -> int:
-    """Match render_packet_pdf: cover + Harvest + compare + lot-match."""
+    """Match render_packet_pdf: cover + Harvest + compare + lot-match + code W."""
     count = 1
     if payload.get("harvest_opportunities"):
         count += 1
     if payload.get("same_year_compare"):
         count += 1
     if payload.get("lot_match_report"):
+        count += 1
+    if code_w_plain_text(payload):
         count += 1
     return count
 

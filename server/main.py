@@ -83,6 +83,8 @@ from year_close_packet import (
     upsert_packet_payload,
 )
 from account_labels import is_ira_account, normalize_account_label
+from account_reconcile import build_account_reconciles
+from code_w import annotate_code_w
 from csv_parser import parse_csv, parse_labeled_exports, RealizedEvent, transactions_to_tax_lots
 from lot_matcher import match_1099b_lots
 from ledger import (
@@ -1492,6 +1494,73 @@ def _account_labels_for_uploads(upload_count: int, raw_labels: list[str]) -> lis
     return labels
 
 
+async def _read_account_1099s(
+    files: list[UploadFile] | None,
+    raw_labels: list[str] | None,
+) -> list[tuple[bytes, str, str]]:
+    """Optional 1099 PDF per taxable account. IRA labels are rejected."""
+    named = [item for item in (files or []) if item and (item.filename or "").strip()]
+    labels = _form_str_list(raw_labels)
+    if not named and not labels:
+        return []
+    if len(named) != len(labels):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "message": "Each account 1099 needs the account it belongs to.",
+                "errors": [],
+            },
+        )
+    parts: list[tuple[bytes, str, str]] = []
+    for upload, raw in zip(named, labels, strict=True):
+        try:
+            label = normalize_account_label(raw)
+        except ValueError:
+            label = None
+        if label is None or is_ira_account(label):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "IRAs don't get a 1099-B",
+                    "errors": [raw],
+                },
+            )
+        if not _is_pdf_upload(upload):
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "message": "Account 1099 must be a PDF file.",
+                    "errors": [upload.filename or ""],
+                },
+            )
+        data = await upload.read(_MAX_SUPPLEMENTAL_PDF_BYTES + 1)
+        parts.append((data, upload.filename or "1099.pdf", label))
+    return parts
+
+
+def _summary_from_pdf_bytes(
+    data: bytes,
+    filename: str,
+    symbols: set[str],
+    dashboard_tax_year: int,
+) -> tuple[Supplemental1099Summary | None, str | None]:
+    if len(data) > _MAX_SUPPLEMENTAL_PDF_BYTES:
+        return None, "Supplemental 1099 PDF exceeds the 20 MB size limit and was ignored."
+    try:
+        summary = _parse_supplemental_1099_summary(
+            data,
+            filename,
+            symbols,
+            dashboard_tax_year - 1,
+        )
+    except Exception as exc:
+        logger.warning("Failed to parse account 1099 PDF: %s", exc, exc_info=True)
+        return None, "Supplemental 1099 PDF could not be parsed and was ignored for this analysis."
+    if _is_empty_supplemental_summary(summary):
+        return None, "Supplemental 1099 PDF could not be parsed and was ignored for this analysis."
+    return summary, None
+
+
 def _normalize_merge_mode(value: object) -> str:
     raw = str(value or "auto").strip().lower()
     return "replace" if raw == "replace" else "auto"
@@ -1840,6 +1909,8 @@ async def analyze_portfolio(
     merge_mode: Annotated[Optional[str], Query()] = "auto",
     extra_files: Annotated[list[UploadFile] | None, File()] = None,
     account_labels: Annotated[list[str] | None, Form()] = None,
+    account_1099s: Annotated[list[UploadFile] | None, File()] = None,
+    account_1099_labels: Annotated[list[str] | None, Form()] = None,
     user_id: Annotated[str, Depends(get_optional_user)] = "",
 ):
     """
@@ -1888,6 +1959,7 @@ async def analyze_portfolio(
     labeled_parts = None
     if labels is not None:
         labeled_parts = list(zip(uploads, labels, strict=True))
+    account_1099_parts = await _read_account_1099s(account_1099s, account_1099_labels)
     try:
         return await _run_portfolio_analysis(
             contents,
@@ -1899,6 +1971,7 @@ async def analyze_portfolio(
             user_id=user_id,
             merge_mode=merge_mode,
             labeled_parts=labeled_parts,
+            account_1099_parts=account_1099_parts,
         )
     except AnalysisSchemaError as exc:
         logger.error("Cannot save portfolio analysis history: %s", exc)
@@ -1927,6 +2000,7 @@ async def _run_portfolio_analysis(
     user_id: str,
     merge_mode: object = "auto",
     labeled_parts: list[tuple[bytes, str | None]] | None = None,
+    account_1099_parts: list[tuple[bytes, str, str]] | None = None,
 ) -> PortfolioAnalysis:
     """Parse the CSV and run tax, wash-sale, and harvesting analysis."""
     if labeled_parts:
@@ -1980,6 +2054,18 @@ async def _run_portfolio_analysis(
         tax_profile.tax_year or 2026,
     )
     all_warnings.extend(supplemental_1099_warnings)
+    labeled_1099s: dict[str, Supplemental1099Summary] = {}
+    for data, filename, label in account_1099_parts or []:
+        summary, warning = _summary_from_pdf_bytes(
+            data,
+            filename,
+            {lot.symbol for lot in tax_lots},
+            tax_profile.tax_year or 2026,
+        )
+        if warning:
+            all_warnings.append(warning)
+        if summary is not None:
+            labeled_1099s[label] = summary
 
     extra_csvs = [raw for raw, _label in (labeled_parts or [])[1:]]
     trusted_sample = is_trusted_in_app_sample(
@@ -2100,6 +2186,16 @@ async def _run_portfolio_analysis(
     )
     if cross_account_chains:
         wash_sale_chains = list(wash_sale_chains) + cross_account_chains
+    wash_sale_chains, code_w_count = annotate_code_w(wash_sale_chains)
+    account_reconciles = build_account_reconciles(
+        [label for _raw, label in labeled_parts] if labeled_parts else [],
+        realized_events,
+        wash_sale_flags,
+        tax_profile.tax_year or 2026,
+        supplemental_1099_summary,
+        labeled_1099s,
+        lot_match_report,
+    )
 
     analysis_id = str(uuid.uuid4())
     result = PortfolioAnalysis(
@@ -2109,6 +2205,8 @@ async def _run_portfolio_analysis(
         wash_sale_flags=wash_sale_flags,
         wash_sale_chains=wash_sale_chains,
         cross_account_wash_count=len(cross_account_chains),
+        account_reconciles=account_reconciles,
+        code_w_count=code_w_count,
         harvest_checks=harvest_checks,
         summary=summary,
         tax_profile=tax_profile,

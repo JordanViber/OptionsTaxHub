@@ -17,6 +17,11 @@ export const ACCOUNT_LABEL_OPTIONS: ReadonlyArray<{
 export interface AccountExport {
   file: File;
   label: AccountLabel;
+  form1099?: File;
+}
+
+export function isIraLabel(label: AccountLabel): boolean {
+  return label === "ira_traditional" || label === "ira_roth";
 }
 
 export function isAccountLabel(value: string): value is AccountLabel {

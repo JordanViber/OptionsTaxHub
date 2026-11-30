@@ -280,6 +280,8 @@ class WashSaleChain(BaseModel):
     hops: list[WashSaleHop] = []
     cross_account: bool = False
     permanent_disallowance: bool = False
+    # Form 8949 guidance. Empty when this chain has nothing to say.
+    code_w_line: str = ""
 
 
 HarvestBuyKind = Literal[
@@ -572,6 +574,27 @@ class ActivityBookSummary(BaseModel):
     transactions: list[Transaction] = Field(default_factory=list)
 
 
+AccountReconcileKind = Literal["combined", "taxable", "ira"]
+AccountReconcileStatus = Literal["matches", "gap", "no_1099"]
+
+
+class AccountReconcile(BaseModel):
+    """One tab of the 1099-vs-export compare. Empty on a single-account upload."""
+
+    key: str
+    account_label: Optional[str] = None
+    account_name: str
+    kind: AccountReconcileKind
+    status: Optional[AccountReconcileStatus] = None
+    note: str = ""
+    broker_short_term: Optional[float] = None
+    broker_long_term: Optional[float] = None
+    broker_wash: Optional[float] = None
+    export_short_term: Optional[float] = None
+    export_long_term: Optional[float] = None
+    export_wash: Optional[float] = None
+
+
 class PortfolioAnalysis(BaseModel):
     """
     Complete portfolio analysis response.
@@ -608,6 +631,11 @@ class PortfolioAnalysis(BaseModel):
     # Count stays on the free payload. Per-event rows live on wash_sale_chains
     # and follow the same season-unlock / sample gate as the JOR-50 chains.
     cross_account_wash_count: int = 0
+    # Present when two or more labeled exports were analyzed. Empty otherwise,
+    # so a single-account upload keeps today's compare with no switcher.
+    account_reconciles: list[AccountReconcile] = []
+    # Free teaser. The rows themselves follow the season-unlock / sample gate.
+    code_w_count: int = 0
     # Per-ticker replacement-buy check. Counts stay on the free payload.
     # Dollars, dates, and trigger rows follow the sample / season-unlock gate.
     harvest_checks: list[HarvestCheck] = []
