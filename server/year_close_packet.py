@@ -908,8 +908,8 @@ def packet_plain_text(payload: dict[str, Any]) -> str:
             f"{scope}: {_money(payload.get('long_term_proceeds') or 0)}"
         )
         lines.append(
-            "Wash-sale disallowed (1099): "
-            f"{_money(payload.get('wash_sale_disallowed_1099') or 0)}"
+            "Wash-sale disallowed (1099)"
+            f"{scope}: {_money(payload.get('wash_sale_disallowed_1099') or 0)}"
         )
         lines.extend(_account_compare_lines(payload))
         if payload.get("coverage_note"):

@@ -1026,12 +1026,16 @@ def test_packet_partial_coverage_uses_the_covered_1099(monkeypatch):
     assert "Short-term proceeds, listed accounts only:" in text
     assert "Long-term proceeds, listed accounts only:" in text
     assert "Short-term proceeds:" not in text
+    assert "Wash-sale disallowed (1099), listed accounts only:" in text
+    assert "Wash-sale disallowed (1099):" not in text
     assert _INCOMPLETE in same_year_compare_plain_text(payload)
     assert "Individual:" in text
     assert "Other/agentic:" not in text
     pdf = render_packet_pdf(payload)
     assert b"Not every taxable account has a 1099" in pdf
     assert b"Short-term proceeds, listed accounts only:" in pdf
+    assert b"Wash-sale disallowed \\(1099\\), listed accounts only:" in pdf
+    assert b"Wash-sale disallowed \\(1099\\):" not in pdf
 
 
 def test_packet_export_excludes_ira_loss(monkeypatch):
@@ -1397,9 +1401,14 @@ def test_leftover_general_1099_stays_on_the_packet_proceeds_line(monkeypatch):
     assert "Short-term proceeds: $1,860.00" in text
     assert "Short-term proceeds: $960.00" not in text
     assert "listed accounts only" not in text
+    assert "Wash-sale disallowed (1099):" in text
+    assert "Wash-sale disallowed (1099), listed accounts only" not in text
     assert "Individual:" in text
     assert "Other/agentic:" in text
-    assert b"Short-term proceeds: $1,860.00" in render_packet_pdf(payload)
+    pdf = render_packet_pdf(payload)
+    assert b"Short-term proceeds: $1,860.00" in pdf
+    assert b"Wash-sale disallowed \\(1099\\):" in pdf
+    assert b"Wash-sale disallowed \\(1099\\), listed accounts only" not in pdf
 
 
 def test_sample_plus_account_pdf_does_not_return_paid_detail(monkeypatch):
