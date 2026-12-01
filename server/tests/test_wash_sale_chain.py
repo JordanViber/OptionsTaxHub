@@ -168,7 +168,11 @@ def test_partial_replacement_splits_disallowed_across_buys():
     )
     assert hop.engine_adjusted_cost_basis == pytest.approx(7300.0)
     assert hop.reconcile_status == "not_compared"
-    assert "No same-year 1099-B was compared" in hop.plain_english
+    assert (
+        "Same-account washes should already be on the Robinhood 1099-B (box 1g)."
+        in hop.plain_english
+    )
+    assert "No same-year 1099-B was compared" not in hop.plain_english
     assert "tax totals" not in hop.plain_english
     assert "illustrative" in hop.plain_english
     allocated = {
@@ -309,7 +313,11 @@ def test_not_on_1099_only_when_same_year_1099_has_no_row():
     flags = detect_wash_sales(txns, tax_year=2026)
     bare = _build(transactions=txns, wash_sale_flags=flags)
     assert bare[0].reconcile_status == "not_compared"
-    assert "No same-year 1099-B was compared for this sale." in bare[0].plain_english
+    assert (
+        "Same-account washes should already be on the Robinhood 1099-B (box 1g)."
+        in bare[0].plain_english
+    )
+    assert "No same-year 1099-B was compared" not in bare[0].plain_english
     assert "found only in this Robinhood export" not in bare[0].plain_english
     assert "1099 wash adjustment" not in bare[0].plain_english
 
@@ -5398,7 +5406,7 @@ def test_buys_before_the_sale_are_not_called_back():
     assert chains[0].plain_english == (
         "You bought 10 AAPL on May 20, sold 20 at a $400 loss on Jun 1, "
         "and bought 10 back on Jun 5, so $400 moved into the new lot's basis. "
-        "No same-year 1099-B was compared for this sale. "
+        "Same-account washes should already be on the Robinhood 1099-B (box 1g). "
         "The per-buy basis split is illustrative. "
         "The engine's adjusted basis is the source of truth."
     )
