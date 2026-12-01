@@ -1254,4 +1254,35 @@ describe("WashSaleChainPanel", () => {
     ).toBeInTheDocument();
     expect(screen.queryByText(/No basis carryover/)).not.toBeInTheDocument();
   });
+
+  it("shows one box 1g note for a no-1099 wash and no code W line", () => {
+    const note =
+      "Same-account washes should already be on the Robinhood 1099-B (box 1g).";
+    const plain = `You sold 10 AMD at a $300 loss on Jul 15 and bought 10 back on Jul 24, so $300 moved into the new lot's basis. ${note}`;
+    render(
+      <WashSaleChainPanel
+        chains={[
+          chain({
+            chain_id: "no-1099",
+            reconcile_status: "not_compared",
+            plain_english: plain,
+            code_w_line: "",
+            hops: [
+              hop({
+                hop_id: "no-1099:h0",
+                reconcile_status: "not_compared",
+                not_compared_reason: "no_1099",
+                plain_english: plain,
+                form_1099_wash: null,
+              }),
+            ],
+          }),
+        ]}
+      />,
+    );
+
+    const card = screen.getByTestId("wash-sale-chain-card");
+    expect(card.textContent?.split(note).length).toBe(2);
+    expect(screen.queryByTestId("code-w-no-1099")).not.toBeInTheDocument();
+  });
 });
