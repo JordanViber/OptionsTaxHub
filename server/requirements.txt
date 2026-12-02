@@ -6,7 +6,7 @@ numpy
 pytest
 httpx
 python-dotenv
-pywebpush>=2.1.2 # floor; 2.1.2 requires aiohttp and py-vapid
+pywebpush>=2.5.0 # floor; 2.1.2 requires aiohttp and py-vapid
 PyJWT>=2.15.1
 yfinance>=0.2.0
 google-genai>=1.0.0
