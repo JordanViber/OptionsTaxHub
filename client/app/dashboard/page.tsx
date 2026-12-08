@@ -1099,6 +1099,7 @@ function ResultsSection({
                 ? washSaleChains
                 : []
             }
+            sampleRun={Boolean(displayedAnalysis.sample_run)}
           />
         )}
 

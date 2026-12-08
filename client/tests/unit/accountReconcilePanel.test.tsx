@@ -166,4 +166,49 @@ describe("per-account 1099 view", () => {
     fireEvent.click(screen.getByTestId("account-reconcile-tab-other"));
     expect(screen.queryByTestId("account-1099-source")).not.toBeInTheDocument();
   });
+
+  it("explains a sample Combined Gap without changing the totals", () => {
+    const combined = row({
+      key: "combined",
+      kind: "combined",
+      account_name: "Combined",
+      status: "gap",
+      broker_short_term: 0,
+      export_short_term: -120,
+    });
+    render(
+      <Supplemental1099InsightsPanel
+        sampleRun
+        accountReconciles={[combined]}
+        analysisTaxYear={2026}
+      />,
+    );
+    expect(screen.getByTestId("account-reconcile-status")).toHaveTextContent("Gap");
+    expect(screen.getByTestId("1099-export-column")).toHaveTextContent("-$120.00");
+    expect(screen.getByTestId("1099-broker-column")).toHaveTextContent("$0.00");
+    const note = screen.getByTestId("sample-combined-gap-note");
+    expect(note).toHaveTextContent(/one-file sample/);
+    expect(note).toHaveTextContent("−$924");
+    expect(note).toHaveTextContent(/extra cross-account sample files/);
+    expect(note).toHaveTextContent(/not an error in the demo files/);
+  });
+
+  it("leaves a real Combined Gap without the sample-file note", () => {
+    render(
+      <Supplemental1099InsightsPanel
+        accountReconciles={[
+          row({
+            key: "combined",
+            kind: "combined",
+            account_name: "Combined",
+            status: "gap",
+            export_short_term: -120,
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("account-reconcile-status")).toHaveTextContent("Gap");
+    expect(screen.getByTestId("1099-export-column")).toHaveTextContent("-$120.00");
+    expect(screen.queryByTestId("sample-combined-gap-note")).not.toBeInTheDocument();
+  });
 });
