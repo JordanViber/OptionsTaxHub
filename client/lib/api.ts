@@ -240,7 +240,41 @@ export const ANALYZE_TIMEOUT_MESSAGE =
   "The first upload can take up to a minute while the analysis service starts. Analysis timed out. Please try again in a few minutes.";
 
 export const GUEST_ANALYZE_RATE_LIMIT_MESSAGE =
-  "Too many tries. Wait a minute and try again.";
+  "Too many tries. Wait up to an hour, or sign in to keep going.";
+
+function retryAfterSeconds(header: string): number | null {
+  if (/^\d+$/.test(header)) {
+    const seconds = Number(header);
+    return Number.isSafeInteger(seconds) ? seconds : null;
+  }
+  const at = Date.parse(header);
+  if (Number.isNaN(at)) return null;
+  return Math.ceil((at - Date.now()) / 1000);
+}
+
+function formatGuestRetryWait(seconds: number): string {
+  const whole = Math.ceil(seconds);
+  if (whole < 60) {
+    return whole === 1 ? "Wait 1 second" : `Wait ${whole} seconds`;
+  }
+  const minutes = Math.ceil(whole / 60);
+  if (minutes < 60) {
+    return minutes === 1 ? "Wait 1 minute" : `Wait ${minutes} minutes`;
+  }
+  const hours = Math.ceil(minutes / 60);
+  return hours === 1 ? "Wait 1 hour" : `Wait ${hours} hours`;
+}
+
+function guestAnalyzeRateLimitMessage(retryAfter: string | null): string {
+  const header = retryAfter?.trim() ?? "";
+  if (!header) return GUEST_ANALYZE_RATE_LIMIT_MESSAGE;
+  const seconds = retryAfterSeconds(header);
+  if (seconds == null) return GUEST_ANALYZE_RATE_LIMIT_MESSAGE;
+  if (seconds <= 0) {
+    return "Too many tries. Try again now, or sign in to keep going.";
+  }
+  return `Too many tries. ${formatGuestRetryWait(seconds)}, or sign in to keep going.`;
+}
 
 function isAbortError(error: unknown): boolean {
   return (
@@ -284,7 +318,9 @@ async function analyzePortfolio(
     if (!response.ok) {
       const errorData = await response.json().catch(() => null);
       if (response.status === 429) {
-        throw new Error(GUEST_ANALYZE_RATE_LIMIT_MESSAGE);
+        throw new Error(
+          guestAnalyzeRateLimitMessage(response.headers.get("Retry-After")),
+        );
       }
       throw new Error(
         messageFromApiErrorBody(errorData) ||
@@ -779,6 +815,9 @@ export function getAnalysisErrorMessage(error: unknown): string {
   if (error instanceof Error) {
     const fromMessage = usableErrorText(error.message);
     if (fromMessage) {
+      if (/^Too many tries\./.test(fromMessage)) {
+        return fromMessage;
+      }
       if (/too many/i.test(fromMessage)) {
         return GUEST_ANALYZE_RATE_LIMIT_MESSAGE;
       }

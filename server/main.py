@@ -433,6 +433,33 @@ def _enforce_guest_analyze_quota(request: Request) -> None:
     )
 
 
+async def _request_is_in_app_sample(
+    contents: bytes,
+    supplemental_1099: UploadFile | None,
+    labeled_parts: list[tuple[bytes, str | None]] | None,
+    account_1099_parts: list[tuple[bytes, str, str]] | None,
+) -> bool:
+    """True when this POST is the checked-in Try the sample fixture.
+
+    The 1099 counts only under the same PDF filename or content-type rule
+    analysis uses. Other names are not the fixture, even with fixture bytes.
+    """
+    supplemental_bytes = b""
+    if supplemental_1099 is not None and _is_pdf_upload(supplemental_1099):
+        supplemental_bytes = await supplemental_1099.read(_MAX_SUPPLEMENTAL_PDF_BYTES + 1)
+        await supplemental_1099.seek(0)
+        if len(supplemental_bytes) > _MAX_SUPPLEMENTAL_PDF_BYTES:
+            return False
+    extra_csvs = [raw for raw, _label in (labeled_parts or [])[1:]]
+    account_pdfs = [data for data, _name, _label in (account_1099_parts or [])]
+    return is_trusted_in_app_sample(
+        contents,
+        supplemental_bytes,
+        extra_csvs,
+        account_pdfs,
+    )
+
+
 def _enforce_leap_rank_quota(request: Request, user_id: str) -> None:
     """Per-IP quota so anonymous LEAP chain lookups cannot pump yfinance."""
     if user_id:
@@ -2124,8 +2151,6 @@ async def analyze_portfolio(
     validate_user_id(user_id)
 
     guest = not user_id
-    if guest:
-        _enforce_guest_analyze_quota(request)
 
     contents = await _read_csv_upload(file, guest=guest)
     named_extras = [
@@ -2154,6 +2179,16 @@ async def analyze_portfolio(
     if labels is not None:
         labeled_parts = list(zip(uploads, labels, strict=True))
     account_1099_parts = await _read_account_1099s(account_1099s, account_1099_labels)
+    # One decision for the guest exemption and for sample treatment.
+    trusted_sample = await _request_is_in_app_sample(
+        contents,
+        supplemental_1099,
+        labeled_parts,
+        account_1099_parts,
+    )
+    # Try the sample is a public fixture. It must not spend a guest's allowance.
+    if guest and not trusted_sample:
+        _enforce_guest_analyze_quota(request)
     try:
         return await _run_portfolio_analysis(
             contents,
@@ -2166,6 +2201,7 @@ async def analyze_portfolio(
             merge_mode=merge_mode,
             labeled_parts=labeled_parts,
             account_1099_parts=account_1099_parts,
+            trusted_sample=trusted_sample,
         )
     except AnalysisSchemaError as exc:
         logger.error("Cannot save portfolio analysis history: %s", exc)
@@ -2195,6 +2231,7 @@ async def _run_portfolio_analysis(
     merge_mode: object = "auto",
     labeled_parts: list[tuple[bytes, str | None]] | None = None,
     account_1099_parts: list[tuple[bytes, str, str]] | None = None,
+    trusted_sample: bool,
 ) -> PortfolioAnalysis:
     """Parse the CSV and run tax, wash-sale, and harvesting analysis."""
     if labeled_parts:
@@ -2238,14 +2275,12 @@ async def _run_portfolio_analysis(
     tax_profile = _tax_profile_from_query(filing_status, estimated_income, tax_year)
 
     all_warnings = list(parse_errors)
-    (
-        supplemental_1099_summary,
-        supplemental_1099_warnings,
-        supplemental_bytes,
-    ) = await _maybe_parse_supplemental_1099(
-        supplemental_1099,
-        {lot.symbol for lot in tax_lots},
-        tax_profile.tax_year or 2026,
+    supplemental_1099_summary, supplemental_1099_warnings, _ = (
+        await _maybe_parse_supplemental_1099(
+            supplemental_1099,
+            {lot.symbol for lot in tax_lots},
+            tax_profile.tax_year or 2026,
+        )
     )
     all_warnings.extend(supplemental_1099_warnings)
     labeled_1099s: dict[str, Supplemental1099Summary] = {}
@@ -2262,13 +2297,6 @@ async def _run_portfolio_analysis(
         if summary is not None:
             labeled_1099s[label] = summary
 
-    extra_csvs = [raw for raw, _label in (labeled_parts or [])[1:]]
-    trusted_sample = is_trusted_in_app_sample(
-        contents,
-        supplemental_bytes,
-        extra_csvs,
-        [data for data, _pdf_name, _label in (account_1099_parts or [])],
-    )
     csv_as_of = _csv_price_as_of(transactions, tax_lots)
     price_quotes: list[Quote] = []
     tax_lots = _apply_live_prices_to_tax_lots(

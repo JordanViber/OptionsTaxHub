@@ -1533,6 +1533,10 @@ function newestHistoryItem(
   })[0];
 }
 
+function isGuestAnalyzeLimitCopy(message: string): boolean {
+  return message.startsWith("Too many tries.");
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -3170,7 +3174,9 @@ export default function DashboardPage() {
           {/* Error Alert */}
           {(error || sampleLoadError) && analysisErrorMessage && (
             <Alert severity="error" icon={<ErrorIcon />}>
-              <AlertTitle>Analysis Failed</AlertTitle>{" "}
+              {!isGuestAnalyzeLimitCopy(analysisErrorMessage) && (
+                <AlertTitle>Analysis Failed</AlertTitle>
+              )}
               <Typography variant="caption">{analysisErrorMessage}</Typography>
             </Alert>
           )}
