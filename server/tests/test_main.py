@@ -1110,6 +1110,36 @@ def test_guest_sample_does_not_use_analyze_allowance(monkeypatch):
     assert stored == [1]
 
 
+def test_guest_sample_bytes_named_txt_still_hit_the_limit(monkeypatch):
+    """Fixture 1099 bytes that are not a PDF still spend the guest allowance."""
+    _stub_analyze_network(monkeypatch)
+    monkeypatch.setattr(main, "_GUEST_ANALYZE_MAX_PER_WINDOW", 1)
+    public = Path(__file__).resolve().parents[2] / "client" / "public"
+    sample_csv = (public / "sample-robinhood-transactions.csv").read_bytes()
+    sample_1099 = (public / "sample-robinhood-1099-2026.pdf").read_bytes()
+    other = (
+        Path(__file__).resolve().parent / "fixtures" / "year_close_2024.csv"
+    ).read_bytes()
+    main.app.dependency_overrides.pop(get_optional_user, None)
+    try:
+        used = client.post(
+            "/api/portfolio/analyze",
+            files={"file": ("export.csv", other, "text/csv")},
+        )
+        disguised = client.post(
+            "/api/portfolio/analyze",
+            files={
+                "file": ("sample-robinhood-transactions.csv", sample_csv, "text/csv"),
+                "supplemental_1099": ("sample.txt", sample_1099, "text/plain"),
+            },
+        )
+    finally:
+        main.app.dependency_overrides[get_optional_user] = mock_get_current_user
+
+    assert used.status_code == 200, used.text
+    assert disguised.status_code == 429, disguised.text
+
+
 def test_client_ip_ignores_spoofed_forwarded_for_from_public_peer():
     """Public TCP peers cannot rotate X-Forwarded-For to mint a new quota bucket."""
     request = SimpleNamespace(
