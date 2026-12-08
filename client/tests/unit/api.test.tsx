@@ -1169,6 +1169,7 @@ describe("api hooks", () => {
         ok: false,
         status: 429,
         statusText: "Too Many Requests",
+        headers: new Headers(),
         json: async () => ({
           detail:
             "Too many guest analyses from this network. Sign in or try again later.",
@@ -1186,14 +1187,104 @@ describe("api hooks", () => {
         expect(result.current.isError).toBe(true);
       });
       expect(result.current.error?.message).toBe(
-        "Too many tries. Wait a minute and try again.",
+        "Too many tries. Wait up to an hour, or sign in to keep going.",
       );
       expect(getAnalysisErrorMessage(result.current.error)).toBe(
-        "Too many tries. Wait a minute and try again.",
+        "Too many tries. Wait up to an hour, or sign in to keep going.",
+      );
+      expect(getAnalysisErrorMessage(result.current.error)).not.toMatch(
+        /\ba minute\b/i,
+      );
+      expect(getAnalysisErrorMessage(result.current.error)).not.toMatch(
+        /analysis failed/i,
       );
       expect(getAnalysisErrorMessage(result.current.error)).not.toMatch(
         /could not reach the analysis service/i,
       );
+    });
+
+    it("derives the guest wait from a Retry-After delay", async () => {
+      const file = new File(["content"], "test.csv", { type: "text/csv" });
+
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: "Too Many Requests",
+        headers: new Headers({ "Retry-After": "2400" }),
+        json: async () => ({ detail: "Too many guest analyses" }),
+      } as Response);
+
+      const wrapper = createWrapper();
+      const { result } = renderHook(() => useAnalyzePortfolio(), { wrapper });
+
+      await act(async () => {
+        result.current.mutate({ file });
+      });
+
+      await waitFor(() => {
+        expect(result.current.isError).toBe(true);
+      });
+      expect(result.current.error?.message).toBe(
+        "Too many tries. Wait 40 minutes, or sign in to keep going.",
+      );
+      expect(getAnalysisErrorMessage(result.current.error)).toBe(
+        "Too many tries. Wait 40 minutes, or sign in to keep going.",
+      );
+      expect(result.current.error?.message).not.toMatch(/\ba minute\b/i);
+    });
+
+    it("derives the guest wait from a Retry-After HTTP date", async () => {
+      const file = new File(["content"], "test.csv", { type: "text/csv" });
+      const retryAt = new Date(Date.now() + 30 * 60 * 1000).toUTCString();
+
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: "Too Many Requests",
+        headers: new Headers({ "Retry-After": retryAt }),
+        json: async () => ({ detail: "Too many guest analyses" }),
+      } as Response);
+
+      const wrapper = createWrapper();
+      const { result } = renderHook(() => useAnalyzePortfolio(), { wrapper });
+
+      await act(async () => {
+        result.current.mutate({ file });
+      });
+
+      await waitFor(() => {
+        expect(result.current.isError).toBe(true);
+      });
+      expect(result.current.error?.message).toBe(
+        "Too many tries. Wait 30 minutes, or sign in to keep going.",
+      );
+    });
+
+    it("keeps the hour copy when Retry-After cannot be read", async () => {
+      const file = new File(["content"], "test.csv", { type: "text/csv" });
+
+      globalThis.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 429,
+        statusText: "Too Many Requests",
+        headers: new Headers({ "Retry-After": "later" }),
+        json: async () => ({ detail: "Too many guest analyses" }),
+      } as Response);
+
+      const wrapper = createWrapper();
+      const { result } = renderHook(() => useAnalyzePortfolio(), { wrapper });
+
+      await act(async () => {
+        result.current.mutate({ file });
+      });
+
+      await waitFor(() => {
+        expect(result.current.isError).toBe(true);
+      });
+      expect(result.current.error?.message).toBe(
+        "Too many tries. Wait up to an hour, or sign in to keep going.",
+      );
+      expect(result.current.error?.message).not.toMatch(/\ba minute\b/i);
     });
 
     it("uses detail.message when error body has nested message", async () => {
@@ -1315,8 +1406,18 @@ describe("api hooks", () => {
           "Too many guest analyses from this network. Sign in or try again later.",
         ),
       );
-      expect(message).toBe("Too many tries. Wait a minute and try again.");
+      expect(message).toBe(
+        "Too many tries. Wait up to an hour, or sign in to keep going.",
+      );
+      expect(message).not.toMatch(/\ba minute\b/i);
       expect(message).not.toMatch(/could not reach the analysis service/i);
+    });
+
+    it("keeps a wait that was already derived from Retry-After", () => {
+      const derived =
+        "Too many tries. Wait 12 minutes, or sign in to keep going.";
+      expect(getAnalysisErrorMessage(new Error(derived))).toBe(derived);
+      expect(derived).not.toMatch(/\ba minute\b/i);
     });
 
     it("hides local developer instructions from network errors", () => {

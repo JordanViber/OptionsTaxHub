@@ -418,6 +418,27 @@ describe("Home page", () => {
     expect(screen.getByText("Analyzing portfolio...")).toBeInTheDocument();
   });
 
+  it("does not title a guest rate limit as Analysis Failed", () => {
+    const message =
+      "Too many tries. Wait up to an hour, or sign in to keep going.";
+    setupMocks(
+      createAuthMock(
+        {
+          email: "test@example.com",
+          user_metadata: { display_name: "Test User" },
+        },
+        false,
+      ),
+      createAnalyzeMock({ error: new Error(message) }),
+    );
+
+    renderWithClient(<Home />);
+
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(screen.queryByText("Analysis Failed")).not.toBeInTheDocument();
+    expect(screen.getByText(message).textContent).not.toMatch(/\ba minute\b/i);
+  });
+
   it("renders error state when analysis fails", () => {
     setupMocks(
       createAuthMock(

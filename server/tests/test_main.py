@@ -1037,6 +1037,79 @@ def test_guest_analyze_quota_returns_429(monkeypatch):
     assert "too many guest analyses" in third.json()["detail"].lower()
 
 
+def _guest_limit_span(window_seconds: int) -> str:
+    """User-facing upper bound for the guest analyze window."""
+    if window_seconds == 60 * 60:
+        return "an hour"
+    if window_seconds > 0 and window_seconds % 3600 == 0:
+        return f"{window_seconds // 3600} hours"
+    if window_seconds > 0 and window_seconds % 60 == 0:
+        minutes = window_seconds // 60
+        return "1 minute" if minutes == 1 else f"{minutes} minutes"
+    return f"{window_seconds} seconds"
+
+
+def test_guest_429_copy_tracks_analyze_window():
+    """The fallback copy is the real limiter window, not a minute."""
+    window = main._GUEST_ANALYZE_WINDOW_SECONDS
+    expected = (
+        f"Too many tries. Wait up to {_guest_limit_span(window)}, "
+        "or sign in to keep going."
+    )
+    assert "a minute" not in expected
+    source = (
+        Path(__file__).resolve().parents[2] / "client" / "lib" / "api.ts"
+    ).read_text(encoding="utf-8")
+    assert expected in source
+
+
+def test_guest_sample_does_not_use_analyze_allowance(monkeypatch):
+    """Try the sample does not count against the guest analyze limiter."""
+    _stub_analyze_network(monkeypatch)
+    monkeypatch.setattr(main, "_GUEST_ANALYZE_MAX_PER_WINDOW", 1)
+    public = Path(__file__).resolve().parents[2] / "client" / "public"
+    sample_csv = (public / "sample-robinhood-transactions.csv").read_bytes()
+    sample_pdf = (public / "sample-robinhood-1099-2026.pdf").read_bytes()
+    taxable = (public / "sample-cross-account-taxable.csv").read_bytes()
+    ira = (public / "sample-robinhood-ira.csv").read_bytes()
+    sample_files = [
+        ("file", ("sample-robinhood-transactions.csv", sample_csv, "text/csv")),
+        ("extra_files", ("sample-cross-account-taxable.csv", taxable, "text/csv")),
+        ("extra_files", ("sample-robinhood-ira.csv", ira, "text/csv")),
+        (
+            "supplemental_1099",
+            ("sample-robinhood-1099-2026.pdf", sample_pdf, "application/pdf"),
+        ),
+        ("account_labels", (None, "individual")),
+        ("account_labels", (None, "individual")),
+        ("account_labels", (None, "ira_traditional")),
+    ]
+    counted_files = {
+        "file": ("export.csv", sample_csv, "text/csv"),
+    }
+    main.app.dependency_overrides.pop(get_optional_user, None)
+    try:
+        first_sample = client.post("/api/portfolio/analyze", files=sample_files)
+        second_sample = client.post("/api/portfolio/analyze", files=sample_files)
+        counted = client.post("/api/portfolio/analyze", files=counted_files)
+        blocked = client.post("/api/portfolio/analyze", files=counted_files)
+        sample_after_limit = client.post("/api/portfolio/analyze", files=sample_files)
+    finally:
+        main.app.dependency_overrides[get_optional_user] = mock_get_current_user
+
+    assert first_sample.status_code == 200
+    assert first_sample.json()["sample_run"] is True
+    assert second_sample.status_code == 200
+    assert second_sample.json()["sample_run"] is True
+    assert counted.status_code == 200
+    assert counted.json().get("sample_run") is not True
+    assert blocked.status_code == 429
+    assert sample_after_limit.status_code == 200
+    assert sample_after_limit.json()["sample_run"] is True
+    stored = [len(stamps) for stamps in main._guest_analyze_hits.values()]
+    assert stored == [1]
+
+
 def test_client_ip_ignores_spoofed_forwarded_for_from_public_peer():
     """Public TCP peers cannot rotate X-Forwarded-For to mint a new quota bucket."""
     request = SimpleNamespace(

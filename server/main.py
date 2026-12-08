@@ -433,6 +433,29 @@ def _enforce_guest_analyze_quota(request: Request) -> None:
     )
 
 
+async def _guest_upload_is_in_app_sample(
+    contents: bytes,
+    supplemental_1099: UploadFile | None,
+    labeled_parts: list[tuple[bytes, str | None]] | None,
+    account_1099_parts: list[tuple[bytes, str, str]] | None,
+) -> bool:
+    """True when this guest POST is the checked-in Try the sample fixture."""
+    supplemental_bytes = b""
+    if supplemental_1099 is not None:
+        supplemental_bytes = await supplemental_1099.read(_MAX_SUPPLEMENTAL_PDF_BYTES + 1)
+        await supplemental_1099.seek(0)
+        if len(supplemental_bytes) > _MAX_SUPPLEMENTAL_PDF_BYTES:
+            return False
+    extra_csvs = [raw for raw, _label in (labeled_parts or [])[1:]]
+    account_pdfs = [data for data, _name, _label in (account_1099_parts or [])]
+    return is_trusted_in_app_sample(
+        contents,
+        supplemental_bytes,
+        extra_csvs,
+        account_pdfs,
+    )
+
+
 def _enforce_leap_rank_quota(request: Request, user_id: str) -> None:
     """Per-IP quota so anonymous LEAP chain lookups cannot pump yfinance."""
     if user_id:
@@ -2124,8 +2147,6 @@ async def analyze_portfolio(
     validate_user_id(user_id)
 
     guest = not user_id
-    if guest:
-        _enforce_guest_analyze_quota(request)
 
     contents = await _read_csv_upload(file, guest=guest)
     named_extras = [
@@ -2154,6 +2175,14 @@ async def analyze_portfolio(
     if labels is not None:
         labeled_parts = list(zip(uploads, labels, strict=True))
     account_1099_parts = await _read_account_1099s(account_1099s, account_1099_labels)
+    # Try the sample is a public fixture. It must not spend a guest's allowance.
+    if guest and not await _guest_upload_is_in_app_sample(
+        contents,
+        supplemental_1099,
+        labeled_parts,
+        account_1099_parts,
+    ):
+        _enforce_guest_analyze_quota(request)
     try:
         return await _run_portfolio_analysis(
             contents,
