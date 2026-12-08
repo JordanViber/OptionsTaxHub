@@ -51,6 +51,14 @@ export const SUPPLEMENTAL_1099_EXPORT_COLUMN = "This export (trade date)";
 export const ST_TOTALS_EXPLANATION =
   "Short-term on the 1099 is +$2,699. This export's short-term result, before the disallowed wash sale is counted, is −$924. Both sides disallow $924, so the export column can read $0 once that disallowed amount is counted. That is not a software bug.";
 
+/** Landing card only. The one-file sample is not the Combined total. */
+export const SAMPLE_ONE_FILE_VS_COMBINED_COPY =
+  "This card is the one-file sample. Its short-term, before the disallowed wash sale is counted, is −$924. Combined on the dashboard also loads the extra cross-account sample files, so Combined's short-term total is not this card. That is not an error in the demo.";
+
+/** Sample Combined tab only. Real uploads keep the ordinary gap note. */
+export const SAMPLE_COMBINED_GAP_COPY =
+  "The landing card is the one-file sample (−$924 before the disallowed wash sale is counted). Combined adds the extra cross-account sample files, so this short-term total is not that figure. Gap compares the broker column with this export. It is not an error in the demo files.";
+
 /** Dashboard disclosure only. No sample dollar figures. The 12/31 year-end note lives here once. */
 export const ST_GAP_EXPLANATION =
   "The 1099 uses settlement date and the export uses trade date. A year-end short option such as SPX expiring 12/31 can settle in January. That is not a software bug.";

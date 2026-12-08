@@ -17,6 +17,7 @@ import {
   LOT_MATCHED_1099B_LOCKED_COPY,
   LOT_MATCHED_1099B_TITLE,
   LOT_MATCHED_1099B_UNLOCKED_COPY,
+  SAMPLE_COMBINED_GAP_COPY,
   ST_GAP_EXPLANATION,
   SUPPLEMENTAL_1099_APPLIED_COPY,
   SUPPLEMENTAL_1099_APPLIED_TITLE,
@@ -280,12 +281,14 @@ function AccountReconcileView({
   lotMatchReport,
   locked,
   chains,
+  sampleRun,
 }: Readonly<{
   rows: AccountReconcile[];
   analysisTaxYear: number | null;
   lotMatchReport: LotMatchReport | null;
   locked: boolean;
   chains: WashSaleChain[];
+  sampleRun: boolean;
 }>) {
   const [accountKey, setAccountKey] = useState(rows[0]?.key ?? "combined");
   const selected = rows.find((row) => row.key === accountKey) ?? rows[0];
@@ -330,6 +333,7 @@ function AccountReconcileView({
             lotMatchReport={selected.kind === "combined" ? lotMatchReport : null}
             locked={locked}
             analysisTaxYear={analysisTaxYear}
+            sampleRun={sampleRun}
           />
         )}
         {crossed.map((chain) => (
@@ -375,11 +379,13 @@ function AccountTotals({
   lotMatchReport,
   locked,
   analysisTaxYear,
+  sampleRun,
 }: Readonly<{
   row: AccountReconcile;
   lotMatchReport: LotMatchReport | null;
   locked: boolean;
   analysisTaxYear: number | null;
+  sampleRun: boolean;
 }>) {
   const status = reconcileStatusLabel(row.status);
   const formLine = accountFormLine(row, analysisTaxYear);
@@ -403,6 +409,11 @@ function AccountTotals({
           color={row.status === "matches" ? "success" : "default"}
           sx={{ alignSelf: "flex-start" }}
         />
+      ) : null}
+      {sampleRun && row.kind === "combined" && row.status === "gap" ? (
+        <Typography variant="body2" data-testid="sample-combined-gap-note">
+          {SAMPLE_COMBINED_GAP_COPY}
+        </Typography>
       ) : null}
       <Stack
         direction={{ xs: "column", sm: "row" }}
@@ -497,6 +508,7 @@ export default function Supplemental1099InsightsPanel({
   locked = true,
   accountReconciles = [],
   chains = [],
+  sampleRun = false,
 }: Readonly<{
   summary?: Supplemental1099Summary | null;
   analysisTaxYear?: number | null;
@@ -507,6 +519,7 @@ export default function Supplemental1099InsightsPanel({
   locked?: boolean;
   accountReconciles?: AccountReconcile[];
   chains?: WashSaleChain[];
+  sampleRun?: boolean;
 }>) {
   if (accountReconciles.length > 0) {
     return (
@@ -516,6 +529,7 @@ export default function Supplemental1099InsightsPanel({
         lotMatchReport={lotMatchReport}
         locked={locked}
         chains={chains}
+        sampleRun={sampleRun}
       />
     );
   }

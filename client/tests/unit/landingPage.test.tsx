@@ -110,6 +110,18 @@ describe("LandingPage", () => {
     expect(screen.getByText(/not a Form 8949 rebuild/i)).toBeInTheDocument();
     expect(screen.queryByText(/SPX 12\/31/)).not.toBeInTheDocument();
     expect(screen.getAllByText(/not a software bug/i).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /one-file sample/i,
+    );
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /extra cross-account sample files/i,
+    );
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /not this card/i,
+    );
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /not an error in the demo/i,
+    );
     expect(
       screen.getByText(WASH_ACCOUNT_SCOPE_COPY, { exact: false }),
     ).toBeInTheDocument();
