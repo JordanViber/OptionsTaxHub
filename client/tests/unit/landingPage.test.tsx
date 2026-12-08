@@ -117,6 +117,9 @@ describe("LandingPage", () => {
       /extra cross-account sample files/i,
     );
     expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /not this card/i,
+    );
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
       /not an error in the demo/i,
     );
     expect(

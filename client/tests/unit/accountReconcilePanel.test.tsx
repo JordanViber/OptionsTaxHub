@@ -190,6 +190,8 @@ describe("per-account 1099 view", () => {
     expect(note).toHaveTextContent(/one-file sample/);
     expect(note).toHaveTextContent("−$924");
     expect(note).toHaveTextContent(/extra cross-account sample files/);
+    expect(note).toHaveTextContent(/not that figure/);
+    expect(note).toHaveTextContent(/Gap compares the broker column with this export/);
     expect(note).toHaveTextContent(/not an error in the demo files/);
   });
 
