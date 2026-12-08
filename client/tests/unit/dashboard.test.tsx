@@ -2223,10 +2223,12 @@ describe("DashboardPage", () => {
       "Matched 0 · Gap 3 · Unmatched 1",
     );
     expect(screen.getByTestId("lot-match-row-NVDA")).toHaveTextContent(
-      "matched_settlement_gap",
+      "Settlement date differs",
     );
     const spxRow = screen.getByTestId("lot-match-row-SPX");
-    expect(spxRow).toHaveTextContent("1099_only");
+    expect(spxRow).toHaveTextContent("On the 1099 only");
+    expect(screen.queryByText("matched_settlement_gap")).not.toBeInTheDocument();
+    expect(screen.queryByText("1099_only")).not.toBeInTheDocument();
     expect(spxRow).toHaveTextContent("$2,699.00");
     expect(
       screen.queryByText(/Pay \$49 for lot-matched 1099-B/i),

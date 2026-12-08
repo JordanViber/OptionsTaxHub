@@ -89,19 +89,22 @@ def is_trusted_in_app_sample(
     csv_bytes: bytes | None,
     pdf_bytes: bytes | None,
     extra_csvs: list[bytes] | None = None,
+    account_pdfs: list[bytes] | None = None,
 ) -> bool:
     """True only when every upload is a checked-in public sample fixture.
 
-    Extra files are optional. A file that is not one of those fixtures
-    keeps the run on the normal unpaid path, even when the primary CSV
-    and 1099 are the sample.
+    Extra CSVs and per-account 1099s are optional. A file that is not one
+    of those fixtures keeps the run on the normal unpaid path, even when
+    the primary CSV and 1099 are the sample.
     """
     if not (
         is_trusted_sample_csv_bytes(csv_bytes)
         and is_trusted_sample_1099_bytes(pdf_bytes)
     ):
         return False
-    return all(is_trusted_sample_extra_bytes(extra) for extra in (extra_csvs or []))
+    if not all(is_trusted_sample_extra_bytes(extra) for extra in (extra_csvs or [])):
+        return False
+    return all(is_trusted_sample_1099_bytes(pdf) for pdf in (account_pdfs or []))
 
 
 def transaction_fingerprint(txn: Transaction) -> tuple:

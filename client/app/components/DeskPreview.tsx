@@ -1,7 +1,10 @@
 "use client";
 
 import { Box, Stack, Typography } from "@mui/material";
-import { ST_TOTALS_EXPLANATION } from "@/lib/supplemental1099";
+import {
+  SAMPLE_ONE_FILE_VS_COMBINED_COPY,
+  ST_TOTALS_EXPLANATION,
+} from "@/lib/supplemental1099";
 
 /**
  * Static landing preview of the 2026 sample same-year compare.
@@ -125,6 +128,13 @@ export default function DeskPreview() {
           sx={{ color: "text.primary" }}
         >
           {ST_TOTALS_EXPLANATION}
+        </Typography>
+        <Typography
+          variant="body2"
+          data-testid="landing-sample-scope"
+          sx={{ color: "text.primary", mt: 1 }}
+        >
+          {SAMPLE_ONE_FILE_VS_COMBINED_COPY}
         </Typography>
       </Box>
     </Box>

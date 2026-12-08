@@ -45,10 +45,13 @@ describe("LandingPage", () => {
 
     expect(
       screen.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeInTheDocument();
     expect(screen.getByTestId("landing-try-sample")).toHaveTextContent("Try the sample");
+    expect(screen.getByTestId("landing-accounts-note")).toHaveTextContent(
+      "IRA and other accounts included.",
+    );
   });
 
   it("does not bounce signed-in users off the product page", () => {
@@ -62,7 +65,7 @@ describe("LandingPage", () => {
     expect(mockPush).not.toHaveBeenCalled();
     expect(
       screen.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeInTheDocument();
     const header = screen.getByTestId("app-header");
@@ -93,7 +96,7 @@ describe("LandingPage", () => {
 
     expect(
       screen.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeInTheDocument();
     expect(
@@ -107,6 +110,18 @@ describe("LandingPage", () => {
     expect(screen.getByText(/not a Form 8949 rebuild/i)).toBeInTheDocument();
     expect(screen.queryByText(/SPX 12\/31/)).not.toBeInTheDocument();
     expect(screen.getAllByText(/not a software bug/i).length).toBeGreaterThan(0);
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /one-file sample/i,
+    );
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /extra cross-account sample files/i,
+    );
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /not this card/i,
+    );
+    expect(screen.getByTestId("landing-sample-scope")).toHaveTextContent(
+      /not an error in the demo/i,
+    );
     expect(
       screen.getByText(WASH_ACCOUNT_SCOPE_COPY, { exact: false }),
     ).toBeInTheDocument();
@@ -327,7 +342,7 @@ describe("LandingPage", () => {
     expect(screen.queryByTestId("entry-rank-find")).not.toBeInTheDocument();
     expect(
       screen.getByRole("heading", {
-        name: /Your 1099 and your export will disagree/,
+        name: /Robinhood year-close: does your 1099 match, and what washes before Dec 31/,
       }),
     ).toBeInTheDocument();
     expect(

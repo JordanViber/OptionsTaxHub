@@ -22,7 +22,15 @@ from year_close_packet import (
 )
 from harvesting import compute_lot_metrics
 from ledger import SAMPLE_FIXTURE_PRICES
-from models import AssetType, HarvestCheck, PortfolioAnalysis, TaxLot, Transaction, TransCode
+from models import (
+    AssetType,
+    HarvestCheck,
+    PortfolioAnalysis,
+    TaxLot,
+    Transaction,
+    TransCode,
+    WashSaleFlag,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_CSV = REPO_ROOT / "client" / "public" / "sample-robinhood-transactions.csv"
@@ -130,6 +138,37 @@ def test_clean_when_nothing_sits_in_the_window():
         "may be clean to harvest."
     )
     assert row.earliest_clean_sell_date is None
+
+
+def test_symbol_with_its_own_wash_does_not_say_clean_to_harvest():
+    lots = [_lot("NVDA", 10, 50, 40, date(2026, 5, 1))]
+    txns = [_buy("NVDA", 10, 50, date(2026, 5, 1))]
+    flag = WashSaleFlag(
+        symbol="NVDA",
+        sale_date=date(2026, 2, 18),
+        sale_quantity=12,
+        sale_loss=384,
+        repurchase_date=date(2026, 3, 4),
+        repurchase_quantity=12,
+        disallowed_loss=384,
+        adjusted_cost_basis=3408,
+    )
+    row = build_harvest_checks(lots, txns, as_of=AS_OF, wash_flags=[flag])[0]
+    assert row.clean is True
+    assert row.trigger_count == 0
+    assert row.line == (
+        "No replacement buys found in the 30 days either side. "
+        "This symbol has a wash sale in this book."
+    )
+    assert "harvest" not in row.line.lower()
+    assert "sell" not in row.line.lower()
+    other = build_harvest_checks(
+        [_lot("AAPL", 10, 50, 40, date(2026, 5, 1))],
+        [_buy("AAPL", 10, 50, date(2026, 5, 1))],
+        as_of=AS_OF,
+        wash_flags=[flag],
+    )[0]
+    assert "clean to harvest" in other.line
 
 
 def test_sgov_does_not_replace_another_ticker_and_is_checked_on_its_own():
@@ -1060,6 +1099,10 @@ def test_sample_analyze_keeps_924_amd_chain_and_shows_sofi(monkeypatch):
     assert "SPCX" not in symbols
     assert "SOFI" in symbols
     assert all(row["symbol"] != "SGOV" for row in body["harvest_checks"])
+    nvda = next(row for row in body["harvest_checks"] if row["symbol"] == "NVDA")
+    assert "clean to harvest" not in nvda["line"]
+    assert "wash sale" in nvda["line"].lower()
+    assert "sell" not in nvda["line"].lower()
 
 
 def test_custom_csv_harvest_detail_stays_counted_until_season_unlock(monkeypatch):

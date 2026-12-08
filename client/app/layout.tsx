@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Figtree, Fraunces, IBM_Plex_Mono } from "next/font/google";
 import "./globals.css";
 import RootLayoutClient from "./layout-client";
+import { YEAR_CLOSE_LEAD } from "@/lib/yearCloseNotes";
 
 const figtree = Figtree({
   subsets: ["latin"],
@@ -24,8 +25,7 @@ const plexMono = IBM_Plex_Mono({
 
 export const metadata: Metadata = {
   title: "OptionsTaxHub",
-  description:
-    "Robinhood whole-portfolio tax: reconcile 1099-B and wash-sale gaps toward Schedule D. Broker 1099 uses settlement date; your export uses trade date.",
+  description: `${YEAR_CLOSE_LEAD}. Broker 1099 uses settlement date; your export uses trade date.`,
   manifest: "/manifest.json",
   appleWebApp: {
     capable: true,

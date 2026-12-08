@@ -59,6 +59,7 @@ import WashSaleChainPanel, {
 } from "../components/WashSaleChainPanel";
 import AccountExportsField from "../components/AccountExportsField";
 import type { AccountExport } from "@/lib/accountLabels";
+import { codeWCountText } from "@/lib/codeW";
 import {
   useAnalyzePortfolio,
   useTaxProfile,
@@ -1076,7 +1077,8 @@ function ResultsSection({
       </Box>
 
       <Box data-testid="tax-section-1099">
-        {displayedAnalysis?.supplemental_1099 && (
+        {(displayedAnalysis?.supplemental_1099 ||
+          (displayedAnalysis.account_reconciles?.length ?? 0) > 0) && (
           <Supplemental1099InsightsPanel
             summary={displayedAnalysis.supplemental_1099}
             analysisTaxYear={displayedAnalysis.tax_profile?.tax_year ?? null}
@@ -1087,6 +1089,17 @@ function ResultsSection({
             csvWashSaleFlags={displayedAnalysis.wash_sale_flags}
             lotMatchReport={displayedAnalysis.lot_match_report ?? null}
             locked={!filingOpen}
+            accountReconciles={displayedAnalysis.account_reconciles}
+            chains={
+              washChainsVisible(
+                displayedAnalysis,
+                packetUnlocked,
+                seasonUnlocked,
+              )
+                ? washSaleChains
+                : []
+            }
+            sampleRun={Boolean(displayedAnalysis.sample_run)}
           />
         )}
 
@@ -1123,6 +1136,26 @@ function ResultsSection({
               severity="info"
               variant="outlined"
               data-testid="cross-account-wash-count"
+              sx={{ mt: 1 }}
+            >
+              {countText}
+            </Alert>
+          );
+        })()}
+
+        {(() => {
+          const countText = codeWCountText(displayedAnalysis.code_w_count ?? 0);
+          const detailOpen = washChainsVisible(
+            displayedAnalysis,
+            packetUnlocked,
+            seasonUnlocked,
+          );
+          if (!countText || detailOpen) return null;
+          return (
+            <Alert
+              severity="info"
+              variant="outlined"
+              data-testid="code-w-count"
               sx={{ mt: 1 }}
             >
               {countText}
@@ -1499,6 +1532,10 @@ function newestHistoryItem(
     }
     return right.id.localeCompare(left.id);
   })[0];
+}
+
+function isGuestAnalyzeLimitCopy(message: string): boolean {
+  return message.startsWith("Too many tries.");
 }
 
 export default function DashboardPage() {
@@ -1925,6 +1962,11 @@ export default function DashboardPage() {
           ? labeled.slice(1).map((item) => item.file)
           : undefined,
         accountLabels: labeled ? labeled.map((item) => item.label) : undefined,
+        account1099s: labeled
+          ? labeled.flatMap((item) =>
+              item.form1099 ? [{ file: item.form1099, label: item.label }] : [],
+            )
+          : undefined,
         filingStatus: taxProfile?.filing_status || "single",
         estimatedIncome: taxProfile?.estimated_annual_income || 75000,
         taxYear: taxProfile?.tax_year || 2026,
@@ -3133,7 +3175,9 @@ export default function DashboardPage() {
           {/* Error Alert */}
           {(error || sampleLoadError) && analysisErrorMessage && (
             <Alert severity="error" icon={<ErrorIcon />}>
-              <AlertTitle>Analysis Failed</AlertTitle>{" "}
+              {!isGuestAnalyzeLimitCopy(analysisErrorMessage) && (
+                <AlertTitle>Analysis Failed</AlertTitle>
+              )}
               <Typography variant="caption">{analysisErrorMessage}</Typography>
             </Alert>
           )}

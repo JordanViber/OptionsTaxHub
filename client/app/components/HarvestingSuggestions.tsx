@@ -29,6 +29,7 @@ import type {
 import { pricedNumbersVisible } from "@/lib/priceBasis";
 import PriceAsOfNote from "./PriceAsOfNote";
 import { harvestPromptBlocked } from "@/lib/harvestCheck";
+import { DEC_31_NOTE } from "@/lib/yearCloseNotes";
 import {
   buildHarvestTeasers,
   formatUsd,
@@ -70,6 +71,19 @@ export const HARVEST_WASH_WINDOW_NOTE =
 
 const HARVEST_WASH_WARNING =
   "Wash-sale risk detected. A wash sale may apply. See the year-end harvest check.";
+
+function Dec31Note() {
+  return (
+    <Typography
+      variant="body2"
+      color="text.secondary"
+      data-testid="dec-31-note"
+      sx={{ mb: 1.5 }}
+    >
+      {DEC_31_NOTE}
+    </Typography>
+  );
+}
 
 const HARVEST_TRADE_IMPERATIVE = /\bSell(?:ing|s)?\b|\bBuy(?:ing)?\b/i;
 
@@ -729,12 +743,16 @@ export default function HarvestingSuggestions({
     const teasers = buildHarvestTeasers(suggestions, positions);
     if (teasers.length > 0) {
       return (
-        <LockedHarvestPreview teasers={teasers} priceBasis={priceBasis} />
+        <Stack spacing={1.5}>
+          <Dec31Note />
+          <LockedHarvestPreview teasers={teasers} priceBasis={priceBasis} />
+        </Stack>
       );
     }
     return (
       <Card variant="outlined" data-testid="harvest-packet-preview">
         <CardContent>
+          <Dec31Note />
           <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
             Harvest plan is in the $49 packet
           </Typography>
@@ -752,6 +770,7 @@ export default function HarvestingSuggestions({
     return (
       <Card variant="outlined">
         <CardContent>
+          <Dec31Note />
           <Typography
             variant="body1"
             color="text.secondary"
@@ -769,6 +788,7 @@ export default function HarvestingSuggestions({
 
   return (
     <Stack spacing={2}>
+      <Dec31Note />
       <PriceAsOfNote basis={priceBasis} surface="harvest" />
       {unknownLossCount > 0 ? (
         <Typography

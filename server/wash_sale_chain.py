@@ -101,6 +101,9 @@ class _HopDraft:
     # Display-only match bookkeeping. Not copied onto the API model.
     row_target: float | None = None
     compare_1099: bool = False
+    # Copy only. no_1099 is also used when a 1099 was uploaded but not
+    # compared. This is set only when no 1099 was uploaded.
+    absent_1099: bool = False
 
 
 def _cents(value: float) -> float:
@@ -848,6 +851,10 @@ _UNALLOCATED_LINE = (
 _UNKNOWN_QTY_LINE = (
     "This 1099 sale has no quantity, so it was not compared."
 )
+_NO_1099_UPLOADED_LINE = (
+    "Same-account washes should already be on the Robinhood 1099-B (box 1g)."
+)
+_NOT_COMPARED_LINE = "No same-year 1099-B was compared for this sale."
 _OPTION_WORD = re.compile(r"\b(?:calls?|puts?|options?)\b", re.IGNORECASE)
 # Buy, sell, open, close, assignment, exercise, and expiry. Asset type
 # option counts even when the code is a plain buy or sell.
@@ -1785,7 +1792,9 @@ def _reconcile_clause(hop: _HopDraft) -> str:
             return (
                 "Too many 1099 rows match this sale to compare them without guessing."
             )
-        return "No same-year 1099-B was compared for this sale."
+        if hop.not_compared_reason == "no_1099" and hop.absent_1099:
+            return _NO_1099_UPLOADED_LINE
+        return _NOT_COMPARED_LINE
     return (
         "This wash is not on your 1099. It was found only in this Robinhood export."
     )
@@ -2436,6 +2445,10 @@ def build_wash_sale_chains(
             ):
                 used_rows.add(index)
     # Each flag is its own chain. A later sale of the replacement is not linked.
+    if supplemental is None:
+        for hop in engine_hops:
+            if hop.not_compared_reason == "no_1099":
+                hop.absent_1099 = True
     chains = [_finish(hop) for hop in engine_hops]
     for hop in quiet_hops:
         chains.append(_finish(hop))

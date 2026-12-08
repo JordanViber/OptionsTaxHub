@@ -2877,7 +2877,7 @@
             "account_label": "individual",
             "account_name": "Individual",
             "allocated_shares": 10,
-            "plain_english": "You sold 10 XYZ at a $100 loss on Feb 10 and bought 10 back on Feb 12, so $100 moved into the new lot's basis. No same-year 1099-B was compared for this sale.",
+            "plain_english": "You sold 10 XYZ at a $100 loss on Feb 10 and bought 10 back on Feb 12, so $100 moved into the new lot's basis. Same-account washes should already be on the Robinhood 1099-B (box 1g).",
             "replacement_buys": [
               {
                 "activity_date": "2026-02-12",
