@@ -2556,7 +2556,7 @@ async def _run_portfolio_analysis(
     remember_analysis(analysis_id, user_id, full_dump)
     # Signed-in analyses attach chains on the durable snapshot below.
     # A guest keeps them on the in-memory payload so sign-in can persist
-    # them. PDF rendering ignores the key.
+    # them. The paid PDF prints the wash-chain section from that key.
     durable_chains = full_dump.get("wash_sale_chains") or []
     durable_harvest_checks = full_dump.get("harvest_checks") or []
     public_result = _public_analysis(

@@ -41,7 +41,8 @@ import {
   type WashSaleFlagLike,
 } from "@/lib/supplemental1099";
 import {
-  SEASON_LOT_TABLE_LOCKED_COPY,
+  SEASON_UNLOCK_YEAR,
+  seasonLotTableLockedCopy,
   seasonUnlockEnabled,
 } from "@/lib/seasonUnlock";
 
@@ -141,9 +142,11 @@ function LotRowCard({ row }: Readonly<{ row: LotMatchRow }>) {
 function LotMatchSection({
   report,
   locked,
+  taxYear,
 }: Readonly<{
   report: LotMatchReport;
   locked: boolean;
+  taxYear?: number | null;
 }>) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<LotFilterId>("all");
@@ -180,7 +183,7 @@ function LotMatchSection({
       {locked ? (
         <Typography variant="body2" sx={{ mt: 0.75 }}>
           {seasonUnlockEnabled()
-            ? SEASON_LOT_TABLE_LOCKED_COPY
+            ? seasonLotTableLockedCopy(taxYear ?? SEASON_UNLOCK_YEAR)
             : LOT_MATCHED_1099B_LOCKED_COPY}
         </Typography>
       ) : (
@@ -444,7 +447,11 @@ function AccountTotals({
         />
       </Stack>
       {lotMatchReport ? (
-        <LotMatchSection report={lotMatchReport} locked={locked} />
+        <LotMatchSection
+          report={lotMatchReport}
+          locked={locked}
+          taxYear={analysisTaxYear}
+        />
       ) : null}
     </Stack>
   );
@@ -602,7 +609,11 @@ export default function Supplemental1099InsightsPanel({
             />
           </Stack>
           {lotMatchReport && (
-            <LotMatchSection report={lotMatchReport} locked={locked} />
+            <LotMatchSection
+              report={lotMatchReport}
+              locked={locked}
+              taxYear={analysisTaxYear}
+            />
           )}
           {showWashFaq && (
             <Typography variant="body2">

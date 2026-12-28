@@ -3224,7 +3224,7 @@ describe("YearClosePacketPanel", () => {
       expect(screen.queryByTestId("season-pay-gate")).not.toBeInTheDocument();
     });
 
-    it("disables Unlock 2026 and names the hinted year when nothing sold in 2026", async () => {
+    it("interpolates the run tax year on an unpaid non-2026 CTA", async () => {
       mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
         if (String(url).includes("/api/year-close-packet/entitlement")) {
           return unpaidEntitlement();
@@ -3232,14 +3232,15 @@ describe("YearClosePacketPanel", () => {
         return checkoutOk();
       });
       render(<YearClosePacketPanel analysis={analysis} />);
-      const pay = screen.getByRole("button", { name: "Unlock 2026" });
+      const pay = screen.getByRole("button", { name: "Unlock 2025" });
       expect(pay).toBeDisabled();
       expect(screen.getByTestId("season-unlock-price")).toHaveTextContent(
-        "$49 one-time, 2026 tax season",
+        "$49 one-time, 2025 tax season",
       );
       const gate = screen.getByTestId("season-pay-gate");
-      expect(gate).toHaveTextContent("Nothing to report for 2026 yet.");
+      expect(gate).toHaveTextContent("Nothing to report for 2025 yet.");
       expect(gate).toHaveTextContent("This run points to 2025.");
+      expect(screen.queryByRole("button", { name: "Unlock 2026" })).not.toBeInTheDocument();
       fireEvent.click(pay);
       expect(checkoutPosts()).toHaveLength(0);
     });

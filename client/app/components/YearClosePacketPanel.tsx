@@ -37,10 +37,11 @@ import {
   signInHref,
 } from "@/lib/safeNextPath";
 import {
-  SEASON_UNLOCK_PAY_LABEL,
-  SEASON_UNLOCK_PRICE_COPY,
   seasonPayGate,
+  seasonRunTaxYear,
   seasonUnlockEnabled,
+  seasonUnlockPayLabel,
+  seasonUnlockPriceCopy,
 } from "@/lib/seasonUnlock";
 import type { PortfolioAnalysis } from "@/lib/types";
 
@@ -1184,6 +1185,7 @@ function YearClosePacketPanelForAnalysis({
   ]);
 
   const payGate = seasonPayGate(analysis);
+  const seasonYear = seasonRunTaxYear(analysis);
   // Hide Pay on a season receipt only after this snapshot is paid or the
   // sample gate already hid it. Promotion runs on the entitlement path.
   const hideSeasonPay =
@@ -1593,7 +1595,7 @@ function YearClosePacketPanelForAnalysis({
               }
               sx={{ minHeight: 44, width: { xs: "100%", sm: "auto" } }}
             >
-              {payGate ? SEASON_UNLOCK_PAY_LABEL : "Pay $49"}
+              {payGate ? seasonUnlockPayLabel(seasonYear) : "Pay $49"}
             </Button>
           )}
           {!extraChargeRefund && !holdUnconfirmedPay && (
@@ -1620,7 +1622,7 @@ function YearClosePacketPanelForAnalysis({
         </Stack>
         {payGate && !paid && !hideSeasonPay && (
           <Typography variant="caption" data-testid="season-unlock-price">
-            {SEASON_UNLOCK_PRICE_COPY}
+            {seasonUnlockPriceCopy(seasonYear)}
           </Typography>
         )}
         {payGate && !paid && !seasonUnlocked && payGate.lines.length > 0 && (
