@@ -285,8 +285,8 @@ function resumeEntitlementPending(analysis: PortfolioAnalysis): boolean {
 }
 
 /**
- * A restored guest or local run has no resume markers, but the year may
- * already be paid. Check entitlement before Pay $49 can be pressed.
+ * A restored, saved-history, or local run has no resume markers, but the
+ * year may already be paid. Check entitlement before Pay $49 can be pressed.
  * The recent-checkout claim stays on the resume path only.
  * A sample reload and a mismatched resume handoff are not this path.
  */
@@ -320,6 +320,34 @@ function freshUploadEntitlementPending(
   freshUpload: boolean,
 ): boolean {
   if (!freshUpload || analysis.sample_run === true || resumeCheckoutArmed()) {
+    return false;
+  }
+  if (
+    analysis.packet_unlocked === true ||
+    isYearClosePacketPaid(yearClosePacketStorageId(analysis))
+  ) {
+    return false;
+  }
+  if (!analysis.analysis_id || analysis.analysis_id === "local-analysis") {
+    return false;
+  }
+  const year = analysis.tax_profile?.tax_year;
+  return typeof year === "number" && Number.isFinite(year);
+}
+
+/**
+ * While SEASON_UNLOCK is on, a signed-in run must learn the year receipt
+ * and promote this snapshot before Pay is hidden. Resume, restored, and
+ * fresh-upload paths already do that work.
+ */
+function seasonEntitlementPending(
+  analysis: PortfolioAnalysis,
+  guest: boolean,
+): boolean {
+  if (!seasonUnlockEnabled() || guest || analysis.sample_run === true) {
+    return false;
+  }
+  if (payHeldForDifferentResume(analysis) || resumeCheckoutArmed()) {
     return false;
   }
   if (
@@ -516,7 +544,8 @@ function YearClosePacketPanelForAnalysis({
     }
     return resumeEntitlementPending(analysis) ||
       restoredEntitlementPending(analysis, restoredRun) ||
-      freshUploadEntitlementPending(analysis, freshUpload)
+      freshUploadEntitlementPending(analysis, freshUpload) ||
+      seasonEntitlementPending(analysis, guest)
       ? "unknown"
       : "unpaid";
   });
@@ -864,12 +893,15 @@ function YearClosePacketPanelForAnalysis({
 
   useEffect(() => {
     if (!seasonUnlockEnabled() || guest) {
+      setSeasonUnlocked(false);
       return;
     }
     const year = analysis.tax_profile?.tax_year;
     if (typeof year !== "number" || !Number.isFinite(year)) {
+      setSeasonUnlocked(false);
       return;
     }
+    setSeasonUnlocked(false);
     let cancelled = false;
     void (async () => {
       try {
@@ -899,7 +931,7 @@ function YearClosePacketPanelForAnalysis({
     return () => {
       cancelled = true;
     };
-  }, [guest, analysis.tax_profile?.tax_year]);
+  }, [guest, analysis.tax_profile?.tax_year, analysis.analysis_id]);
 
   useEffect(() => {
     const current = analysisRef.current;
@@ -919,7 +951,8 @@ function YearClosePacketPanelForAnalysis({
     const checkEntitlement =
       resumeEntitlementPending(current) ||
       restoredEntitlementPending(current, restoredRun) ||
-      freshUploadEntitlementPending(current, freshUpload);
+      freshUploadEntitlementPending(current, freshUpload) ||
+      seasonEntitlementPending(current, guest);
     if (!checkEntitlement) {
       setEntitlementGate("unpaid");
       return;
@@ -1095,14 +1128,23 @@ function YearClosePacketPanelForAnalysis({
       const resumePending = resumeEntitlementPending(latest);
       const restoredPending = restoredEntitlementPending(latest, restoredRun);
       const freshPending = freshUploadEntitlementPending(latest, freshUpload);
-      if (!accessToken || (!resumePending && !restoredPending && !freshPending)) {
+      const seasonPending = seasonEntitlementPending(latest, guest);
+      if (
+        !accessToken ||
+        (!resumePending && !restoredPending && !freshPending && !seasonPending)
+      ) {
         setEntitlementGate("unpaid");
         return;
       }
       // A checkout claim in the last five minutes skips only the resume
-      // check. A restored run and a fresh upload still have to learn
-      // whether the year is paid.
-      if (!restoredPending && !freshPending && packetCheckoutStartedRecently()) {
+      // check. A restored run, a fresh upload, and a season-gated run still
+      // have to learn whether the year is paid.
+      if (
+        !restoredPending &&
+        !freshPending &&
+        !seasonPending &&
+        packetCheckoutStartedRecently()
+      ) {
         setEntitlementGate("unpaid");
         return;
       }
@@ -1142,7 +1184,10 @@ function YearClosePacketPanelForAnalysis({
   ]);
 
   const payGate = seasonPayGate(analysis);
-  const hideSeasonPay = seasonUnlocked || Boolean(payGate?.hidePay);
+  // Hide Pay on a season receipt only after this snapshot is paid or the
+  // sample gate already hid it. Promotion runs on the entitlement path.
+  const hideSeasonPay =
+    Boolean(payGate?.hidePay) || (seasonUnlocked && paid);
 
   const handlePay = async (options?: {
     guestRedirect?: boolean;
@@ -1432,7 +1477,16 @@ function YearClosePacketPanelForAnalysis({
     analysis,
   ]);
 
+  const restoredDownloadHeld =
+    restoredRun &&
+    !paid &&
+    !existingPacketDownload &&
+    analysis.sample_run !== true;
+
   const handleDownload = async () => {
+    if (restoredDownloadHeld) {
+      return;
+    }
     setBusy("download");
     const preservedMissingSource = isPacketMissingSourceDetail(error ?? "");
     if (!preservedMissingSource) {
@@ -1556,7 +1610,9 @@ function YearClosePacketPanelForAnalysis({
                 )
               }
               onClick={handleDownload}
-              disabled={busy !== null || missingAnalysisId}
+              disabled={
+                busy !== null || missingAnalysisId || restoredDownloadHeld
+              }
             >
               Download
             </Button>
@@ -1578,7 +1634,7 @@ function YearClosePacketPanelForAnalysis({
             ) : null}
           </Typography>
         )}
-        {seasonUnlocked && !paid && (
+        {seasonUnlocked && (
           <Typography
             role="status"
             variant="caption"

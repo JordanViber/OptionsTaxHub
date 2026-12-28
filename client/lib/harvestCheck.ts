@@ -4,11 +4,42 @@ import { seasonUnlockEnabled } from "@/lib/seasonUnlock";
 /** Names that never get a harvest or sell prompt. */
 export const HARVEST_PROMPT_BLOCKED = new Set(["TSLA", "SPCX"]);
 
+/** QQQ IRA wash is permanent, so QQQ never appears on a harvest list. */
+export const HARVEST_LIST_EXCLUDED = new Set(["TSLA", "SPCX", "QQQ"]);
+
 export const HARVEST_TAX_PRO_COPY =
   "A wash-sale rule may apply, ask a tax pro.";
 
+export const HARVEST_WASHED_SYMBOL_COPY =
+  "This symbol has a wash sale in this book.";
+
 export function harvestPromptBlocked(symbol: string | null | undefined): boolean {
   return HARVEST_PROMPT_BLOCKED.has((symbol || "").trim().toUpperCase());
+}
+
+export function harvestListExcluded(symbol: string | null | undefined): boolean {
+  return HARVEST_LIST_EXCLUDED.has((symbol || "").trim().toUpperCase());
+}
+
+export function harvestSymbolWashed(
+  symbol: string | null | undefined,
+  flags:
+    | ReadonlyArray<{
+        symbol?: string | null;
+        disallowed_loss?: number | null;
+      }>
+    | null
+    | undefined,
+): boolean {
+  const key = (symbol || "").trim().toUpperCase();
+  if (!key) {
+    return false;
+  }
+  return (flags ?? []).some(
+    (flag) =>
+      (flag.symbol || "").trim().toUpperCase() === key &&
+      Number(flag.disallowed_loss || 0) > 0,
+  );
 }
 
 export function harvestDetailOpen(

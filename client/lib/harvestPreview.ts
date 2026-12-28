@@ -1,4 +1,4 @@
-import { harvestPromptBlocked } from "./harvestCheck";
+import { harvestListExcluded } from "./harvestCheck";
 import type { HarvestingSuggestion, Position, TaxLot } from "./types";
 
 export const PACKET_PANEL_ID = "year-close-packet";
@@ -94,14 +94,14 @@ export function buildHarvestTeasers(
 ): HarvestTeaser[] {
   if (suggestions.length > 0) {
     return suggestions
-      .filter((suggestion) => !harvestPromptBlocked(suggestion.symbol))
+      .filter((suggestion) => !harvestListExcluded(suggestion.symbol))
       .map(teaserFromSuggestion)
       .sort((left, right) => right.estimatedLoss - left.estimatedLoss);
   }
 
   const teasers: HarvestTeaser[] = [];
   for (const position of positions) {
-    if (harvestPromptBlocked(position.symbol)) {
+    if (harvestListExcluded(position.symbol)) {
       continue;
     }
     const lots = losingLots(position);

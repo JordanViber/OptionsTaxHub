@@ -96,6 +96,14 @@ describe("buildHarvestTeasers", () => {
     expect(fallback.map((row) => row.symbol)).toEqual(["NVDA"]);
   });
 
+  it("drops QQQ from the harvest list", () => {
+    const teasers = buildHarvestTeasers(
+      [{ ...suggestion, symbol: "QQQ", suggestion_id: "QQQ-1" }],
+      [{ ...losingPosition, symbol: "QQQ", display_label: "QQQ" }],
+    );
+    expect(teasers).toHaveLength(0);
+  });
+
   it("returns nothing for an all-gain book", () => {
     const teasers = buildHarvestTeasers([], [
       { ...losingPosition, unrealized_pnl: 200, tax_lots: [] },
