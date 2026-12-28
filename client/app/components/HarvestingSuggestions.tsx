@@ -161,13 +161,15 @@ export function getRecommendedActionCopy(
   const savings = formatCurrency(Math.abs(suggestion.tax_savings_estimate));
   const dollars = `Estimated loss ${loss}. Estimated tax savings ${savings}.`;
   const windowNote = ` ${HARVEST_WASH_WINDOW_NOTE}`;
+  const headline = washed
+    ? HARVEST_WASHED_SYMBOL_COPY
+    : `${qty} ${symbol} ${noun} ${verb} a ${term} loss you may be able to harvest.`;
   if (washed || suggestion.wash_sale_risk) {
     return {
-      headline: HARVEST_WASHED_SYMBOL_COPY,
+      headline,
       detail: `A wash sale may apply to this lot. ${dollars}${windowNote}`,
     };
   }
-  const headline = `${qty} ${symbol} ${noun} ${verb} a ${term} loss you may be able to harvest.`;
   return {
     headline,
     detail: `${dollars}${windowNote}`,
@@ -240,7 +242,7 @@ function SuggestionCard({
   const unknownLoss =
     Boolean(suggestion.price_note) || suggestion.action === "REVIEW";
   const blockedPrompt = harvestPromptBlocked(suggestion.symbol);
-  const washedSymbol = washed || suggestion.wash_sale_risk;
+  const washedSymbol = washed;
   const recommended =
     unknownLoss && !blockedPrompt
       ? null

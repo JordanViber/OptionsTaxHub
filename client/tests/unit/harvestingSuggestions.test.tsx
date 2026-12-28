@@ -459,8 +459,9 @@ describe("HarvestingSuggestions", () => {
       estimated_loss: 300,
       tax_savings_estimate: 66,
     });
-    expect(copy.headline).toBe("This symbol has a wash sale in this book.");
-    expect(copy.headline).not.toMatch(/may be able to harvest/);
+    expect(copy.headline).toBe(
+      "10 AAPL shares show a short-term loss you may be able to harvest.",
+    );
     expect(copy.headline).not.toMatch(/\bSell\b|\bBuy\b/);
     expect(copy.detail).toMatch(/wash sale may apply/i);
     expect(copy.detail).toMatch(/Estimated loss \$300/);
@@ -516,6 +517,13 @@ describe("HarvestingSuggestions", () => {
     render(<HarvestingSuggestions suggestions={[washRisk]} />);
 
     expect(screen.getByText("Repurchased within 30 days")).toBeInTheDocument();
+    expect(screen.getByText("Harvest candidate")).toBeInTheDocument();
+    expect(
+      screen.getByText(/may be able to harvest/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("This symbol has a wash sale in this book."),
+    ).not.toBeInTheDocument();
   });
 
   it("does not show a sell instruction inside the wash warning", () => {
