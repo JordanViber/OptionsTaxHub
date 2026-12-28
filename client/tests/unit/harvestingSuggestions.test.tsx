@@ -154,8 +154,44 @@ describe("HarvestingSuggestions", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/\bSell\b/)).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /Unlock harvest plan — \$49/ }),
-    ).toBeInTheDocument();
+      screen.queryByRole("button", { name: /Unlock harvest plan — \$49/ }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("shows Unlock harvest plan only when the season flag is on and the viewer is signed in", () => {
+    const previous = process.env.NEXT_PUBLIC_SEASON_UNLOCK;
+    process.env.NEXT_PUBLIC_SEASON_UNLOCK = "1";
+    try {
+      const signedIn = render(
+        <HarvestingSuggestions
+          suggestions={[baseSuggestion]}
+          lotsWithLosses={1}
+          locked
+        />,
+      );
+      expect(
+        screen.getByRole("button", { name: /Unlock harvest plan — \$49/ }),
+      ).toBeInTheDocument();
+      signedIn.unmount();
+
+      render(
+        <HarvestingSuggestions
+          suggestions={[baseSuggestion]}
+          lotsWithLosses={1}
+          locked
+          guest
+        />,
+      );
+      expect(
+        screen.queryByRole("button", { name: /Unlock harvest plan — \$49/ }),
+      ).not.toBeInTheDocument();
+    } finally {
+      if (previous === undefined) {
+        delete process.env.NEXT_PUBLIC_SEASON_UNLOCK;
+      } else {
+        process.env.NEXT_PUBLIC_SEASON_UNLOCK = previous;
+      }
+    }
   });
 
   it("previews losing positions when the engine returned no suggestions", () => {
@@ -434,6 +470,44 @@ describe("HarvestingSuggestions", () => {
     expect(copy.detail).not.toMatch(/\bSell\b|\bBuy\b/);
   });
 
+  it("does not call a wash-sale-flagged NVDA lot a harvest candidate", () => {
+    render(
+      <HarvestingSuggestions
+        suggestions={[
+          {
+            ...baseSuggestion,
+            symbol: "NVDA",
+            display_label: "NVDA",
+            suggestion_id: "NVDA-1",
+            quantity: 40,
+            wash_sale_risk: false,
+          },
+        ]}
+        washSaleFlags={[
+          {
+            symbol: "NVDA",
+            sale_date: "2026-02-10",
+            sale_quantity: 10,
+            sale_loss: 120,
+            repurchase_date: "2026-02-18",
+            repurchase_quantity: 10,
+            disallowed_loss: 120,
+            adjusted_cost_basis: 360,
+            explanation: "NVDA Feb sale was washed.",
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.queryByText("Harvest candidate")).not.toBeInTheDocument();
+    expect(screen.queryByText(/may be able to harvest/)).not.toBeInTheDocument();
+    expect(
+      screen.getByText("This symbol has a wash sale in this book."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/\bSell\b/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/\bBuy\b/)).not.toBeInTheDocument();
+  });
+
   it("shows wash-sale risk warning when flagged", () => {
     const washRisk: HarvestingSuggestion = {
       ...baseSuggestion,
@@ -443,6 +517,13 @@ describe("HarvestingSuggestions", () => {
     render(<HarvestingSuggestions suggestions={[washRisk]} />);
 
     expect(screen.getByText("Repurchased within 30 days")).toBeInTheDocument();
+    expect(screen.getByText("Harvest candidate")).toBeInTheDocument();
+    expect(
+      screen.getByText(/may be able to harvest/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText("This symbol has a wash sale in this book."),
+    ).not.toBeInTheDocument();
   });
 
   it("does not show a sell instruction inside the wash warning", () => {

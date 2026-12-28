@@ -25,10 +25,16 @@ import type {
   Position,
   PriceBasis,
   ReplacementCandidate,
+  WashSaleFlag,
 } from "@/lib/types";
 import { pricedNumbersVisible } from "@/lib/priceBasis";
 import PriceAsOfNote from "./PriceAsOfNote";
-import { harvestPromptBlocked } from "@/lib/harvestCheck";
+import {
+  HARVEST_WASHED_SYMBOL_COPY,
+  harvestPromptBlocked,
+  harvestSymbolWashed,
+} from "@/lib/harvestCheck";
+import { seasonUnlockEnabled } from "@/lib/seasonUnlock";
 import { DEC_31_NOTE } from "@/lib/yearCloseNotes";
 import {
   buildHarvestTeasers,
@@ -44,6 +50,8 @@ interface HarvestingSuggestionsProps {
   suggestions: HarvestingSuggestion[];
   lotsWithLosses?: number;
   locked?: boolean;
+  guest?: boolean;
+  washSaleFlags?: WashSaleFlag[];
   positions?: Position[];
   priceBasis?: PriceBasis | null;
 }
@@ -130,7 +138,10 @@ function harvestQueueAnalysis(
 /**
  * Informational harvest note. No trade instruction and no replacement ticker.
  */
-export function getRecommendedActionCopy(suggestion: HarvestingSuggestion): {
+export function getRecommendedActionCopy(
+  suggestion: HarvestingSuggestion,
+  washed = false,
+): {
   headline: string;
   detail: string;
 } {
@@ -148,10 +159,12 @@ export function getRecommendedActionCopy(suggestion: HarvestingSuggestion): {
   const verb = singular ? "shows" : "show";
   const loss = formatCurrency(Math.abs(suggestion.estimated_loss));
   const savings = formatCurrency(Math.abs(suggestion.tax_savings_estimate));
-  const headline = `${qty} ${symbol} ${noun} ${verb} a ${term} loss you may be able to harvest.`;
   const dollars = `Estimated loss ${loss}. Estimated tax savings ${savings}.`;
   const windowNote = ` ${HARVEST_WASH_WINDOW_NOTE}`;
-  if (suggestion.wash_sale_risk) {
+  const headline = washed
+    ? HARVEST_WASHED_SYMBOL_COPY
+    : `${qty} ${symbol} ${noun} ${verb} a ${term} loss you may be able to harvest.`;
+  if (washed || suggestion.wash_sale_risk) {
     return {
       headline,
       detail: `A wash sale may apply to this lot. ${dollars}${windowNote}`,
@@ -215,11 +228,13 @@ function SuggestionCard({
   lotIndex,
   lotCount,
   showPrices,
+  washed,
 }: Readonly<{
   suggestion: HarvestingSuggestion;
   lotIndex: number;
   lotCount: number;
   showPrices: boolean;
+  washed: boolean;
 }>) {
   const [expanded, setExpanded] = useState(false);
   const needsManualReview = Boolean(suggestion.manual_review_required);
@@ -227,8 +242,11 @@ function SuggestionCard({
   const unknownLoss =
     Boolean(suggestion.price_note) || suggestion.action === "REVIEW";
   const blockedPrompt = harvestPromptBlocked(suggestion.symbol);
+  const washedSymbol = washed;
   const recommended =
-    unknownLoss && !blockedPrompt ? null : getRecommendedActionCopy(suggestion);
+    unknownLoss && !blockedPrompt
+      ? null
+      : getRecommendedActionCopy(suggestion, washedSymbol);
   const analysisText = harvestQueueAnalysis(
     suggestion.ai_explanation,
     suggestion.replacement_candidates,
@@ -278,7 +296,7 @@ function SuggestionCard({
                     sx={{ height: 20, fontSize: "0.65rem" }}
                   />
                 )}
-              {unknownLoss || blockedPrompt ? null : (
+              {unknownLoss || blockedPrompt || washedSymbol ? null : (
                 <Chip
                   label="Harvest candidate"
                   size="small"
@@ -625,7 +643,12 @@ function HarvestTeaserCard({
 function LockedHarvestPreview({
   teasers,
   priceBasis,
-}: Readonly<{ teasers: HarvestTeaser[]; priceBasis?: PriceBasis | null }>) {
+  guest,
+}: Readonly<{
+  teasers: HarvestTeaser[];
+  priceBasis?: PriceBasis | null;
+  guest: boolean;
+}>) {
   const showPrices = pricedNumbersVisible(priceBasis);
   const totals = harvestTeaserTotals(teasers);
   const visible = teasers.slice(0, PREVIEW_CARD_LIMIT);
@@ -633,6 +656,7 @@ function LockedHarvestPreview({
   const savingsLine = totals.hasTaxSavings
     ? ` · ${formatCurrency(totals.totalSavings)} estimated tax savings`
     : "";
+  const showUnlockCta = seasonUnlockEnabled() && !guest;
 
   return (
     <Stack spacing={1.5} data-testid="harvest-packet-preview">
@@ -690,9 +714,11 @@ function LockedHarvestPreview({
             </Typography>
           ) : null}
         </Box>
-        <Button variant="contained" onClick={scrollToPacketPanel}>
-          Unlock harvest plan — $49
-        </Button>
+        {showUnlockCta ? (
+          <Button variant="contained" onClick={scrollToPacketPanel}>
+            Unlock harvest plan — $49
+          </Button>
+        ) : null}
       </Box>
       <PriceAsOfNote basis={priceBasis} surface="harvest" />
       {visible.map((teaser) => (
@@ -735,17 +761,26 @@ export default function HarvestingSuggestions({
   suggestions,
   lotsWithLosses = 0,
   locked = false,
+  guest = false,
+  washSaleFlags = [],
   positions = [],
   priceBasis,
 }: Readonly<HarvestingSuggestionsProps>) {
   const showPrices = pricedNumbersVisible(priceBasis);
+  const visibleSuggestions = suggestions.filter(
+    (suggestion) => (suggestion.symbol || "").trim().toUpperCase() !== "QQQ",
+  );
   if (locked) {
-    const teasers = buildHarvestTeasers(suggestions, positions);
+    const teasers = buildHarvestTeasers(visibleSuggestions, positions);
     if (teasers.length > 0) {
       return (
         <Stack spacing={1.5}>
           <Dec31Note />
-          <LockedHarvestPreview teasers={teasers} priceBasis={priceBasis} />
+          <LockedHarvestPreview
+            teasers={teasers}
+            priceBasis={priceBasis}
+            guest={guest}
+          />
         </Stack>
       );
     }
@@ -766,7 +801,7 @@ export default function HarvestingSuggestions({
     );
   }
 
-  if (suggestions.length === 0) {
+  if (visibleSuggestions.length === 0) {
     return (
       <Card variant="outlined">
         <CardContent>
@@ -783,8 +818,8 @@ export default function HarvestingSuggestions({
     );
   }
 
-  const displayMeta = buildSuggestionDisplayMeta(suggestions);
-  const unknownLossCount = suggestions.filter((row) => row.price_note).length;
+  const displayMeta = buildSuggestionDisplayMeta(visibleSuggestions);
+  const unknownLossCount = visibleSuggestions.filter((row) => row.price_note).length;
 
   return (
     <Stack spacing={2}>
@@ -809,6 +844,7 @@ export default function HarvestingSuggestions({
           lotIndex={lotIndex}
           lotCount={lotCount}
           showPrices={showPrices}
+          washed={harvestSymbolWashed(suggestion.symbol, washSaleFlags)}
         />
       ))}
     </Stack>
