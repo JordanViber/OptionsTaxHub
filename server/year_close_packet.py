@@ -35,6 +35,7 @@ WASH_SALE_CHAINS_SNAPSHOT_KEY = "wash_sale_chains"
 # may only have counts. PDF text ignores this key.
 HARVEST_CHECKS_SNAPSHOT_KEY = "harvest_checks"
 WASH_SALE_CHAINS_REANALYZE_HINT = "Re-analyze to see wash-sale chains"
+OPEN_LOTS_REANALYZE_HINT = "Re-analyze to see the lot table"
 PACKET_PRODUCT_NAME = "Year-close packet"
 PACKET_METADATA_PRODUCT = "year_close_packet"
 # Stripe Checkout left-rail copy. Name stays recognizable; description sells
@@ -575,6 +576,7 @@ def build_packet_payload(
     wash_lots = csv_wash_sale_lots(analysis)
     account_rows = _account_rows(analysis)
     compares = _account_compares(account_rows)
+    whole_export = export_realized_totals(analysis)
     st_proceeds = _as_float((supplemental or {}).get("short_term_proceeds"))
     lt_proceeds = _as_float((supplemental or {}).get("long_term_proceeds"))
     wash_1099 = combined_1099_wash_sale_disallowed(supplemental)
@@ -584,7 +586,7 @@ def build_packet_payload(
         form_1099_tax_year, analysis_tax_year
     )
     unknown_year = bool(supplemental) and form_1099_tax_year is None
-    export_totals = export_realized_totals(analysis)
+    export_totals = whole_export
     broker_name = (supplemental or {}).get("broker_name") or ""
     short_term_net = _as_float((supplemental or {}).get("short_term_net_gain"))
     long_term_net = _as_float((supplemental or {}).get("long_term_net_gain"))
@@ -647,6 +649,9 @@ def build_packet_payload(
         "export_short_term_net": export_totals["short_term_net"],
         "export_long_term_net": export_totals["long_term_net"],
         "export_wash_sale_disallowed": export_totals["wash_sale_disallowed"],
+        "summary_export_short_term_net": whole_export["short_term_net"],
+        "summary_export_long_term_net": whole_export["long_term_net"],
+        "summary_export_wash_sale_disallowed": whole_export["wash_sale_disallowed"],
         "csv_wash_sale_lots": wash_lots,
         "harvest_opportunities": harvest,
         "lot_match_report": lot_report,
@@ -699,6 +704,11 @@ def open_lots_from_analysis(analysis: dict[str, Any]) -> list[dict[str, Any]]:
         rows.append(
             {
                 "symbol": symbol,
+                "description": str(raw.get("description") or "").strip(),
+                "contract_label": str(raw.get("contract_label") or "").strip(),
+                "asset_type": str(raw.get("asset_type") or "").strip(),
+                "is_short_position": bool(raw.get("is_short_position")),
+                "price_kind": str(raw.get("price_kind") or "").strip() or None,
                 "quantity": _as_float(raw.get("quantity")),
                 "purchase_date": str(raw.get("purchase_date") or "")[:10],
                 "cost_basis_per_share": _as_float(raw.get("cost_basis_per_share")),
@@ -721,6 +731,11 @@ def open_lots_from_analysis(analysis: dict[str, Any]) -> list[dict[str, Any]]:
         rows.append(
             {
                 "symbol": symbol,
+                "description": str(raw.get("display_label") or "").strip(),
+                "contract_label": str(raw.get("contract_label") or "").strip(),
+                "asset_type": str(raw.get("asset_type") or "").strip(),
+                "is_short_position": bool(raw.get("is_short_position")),
+                "price_kind": str(raw.get("price_kind") or "").strip() or None,
                 "quantity": _as_float(raw.get("quantity")),
                 "purchase_date": str(raw.get("earliest_purchase_date") or "")[:10],
                 "cost_basis_per_share": _as_float(raw.get("avg_cost_basis")),
@@ -883,22 +898,34 @@ def _lot_line(row: dict[str, Any]) -> str:
     )
 
 
+def _open_lot_label(row: dict[str, Any]) -> str:
+    symbol = str(row.get("symbol") or "UNKNOWN").strip() or "UNKNOWN"
+    contract = str(row.get("contract_label") or row.get("description") or "").strip()
+    asset_type = str(row.get("asset_type") or "").strip().lower()
+    label = contract if asset_type == "option" and contract else symbol
+    if row.get("is_short_position"):
+        return f"short {label}"
+    return label
+
+
 def _open_lot_line(row: dict[str, Any]) -> str:
-    symbol = row.get("symbol") or "UNKNOWN"
     qty = _as_float(row.get("quantity"))
     opened = _fmt_date(row.get("purchase_date"))
     basis = _as_float(row.get("cost_basis_per_share"))
     total = _as_float(row.get("total_cost_basis"))
-    parts = [f"{symbol}  qty {qty:g}"]
+    parts = [f"{_open_lot_label(row)}  qty {qty:g}"]
     if opened and opened not in ("-", "—"):
         parts.append(opened)
     if basis:
         parts.append(f"basis {_money(basis)}")
     elif total:
         parts.append(f"cost {_money(total)}")
-    pnl = row.get("unrealized_pnl")
-    if pnl is not None:
-        parts.append(f"unrealized {_money(_as_float(pnl))}")
+    if str(row.get("price_kind") or "").strip() == "fill":
+        parts.append("unrealized unknown")
+    else:
+        pnl = row.get("unrealized_pnl")
+        if pnl is not None:
+            parts.append(f"unrealized {_money(_as_float(pnl))}")
     wash = _as_float(row.get("wash_sale_disallowed"))
     if wash:
         parts.append(f"wash {_money(wash)}")
@@ -906,8 +933,11 @@ def _open_lot_line(row: dict[str, Any]) -> str:
 
 
 def open_lots_plain_text(payload: dict[str, Any]) -> str:
-    rows = [row for row in (payload.get("open_lots") or []) if isinstance(row, dict)]
     lines = [OPEN_LOTS_TITLE, "Open lots from this export.", ""]
+    if "open_lots" not in payload:
+        lines.append(OPEN_LOTS_REANALYZE_HINT)
+        return "\n".join(lines)
+    rows = [row for row in (payload.get("open_lots") or []) if isinstance(row, dict)]
     if rows:
         lines.extend(_open_lot_line(row) for row in rows)
     else:
@@ -959,7 +989,7 @@ def wash_chain_plain_text(payload: dict[str, Any]) -> str:
     """Wash-sale chain section for the paid PDF."""
     lines = [WASH_CHAINS_TITLE, ""]
     if WASH_SALE_CHAINS_SNAPSHOT_KEY not in payload:
-        lines.append("None this run.")
+        lines.append(WASH_SALE_CHAINS_REANALYZE_HINT)
         return "\n".join(lines)
     chains = payload.get(WASH_SALE_CHAINS_SNAPSHOT_KEY)
     if not isinstance(chains, list):
@@ -1115,16 +1145,20 @@ def packet_plain_text(payload: dict[str, Any]) -> str:
 
     trade_count = _as_int(payload.get("export_transactions_count")) or 0
     trade_word = "trade" if trade_count == 1 else "trades"
+    summary_st = payload.get("summary_export_short_term_net")
+    summary_lt = payload.get("summary_export_long_term_net")
+    summary_wash = payload.get("summary_export_wash_sale_disallowed")
+    if summary_st is None:
+        summary_st = payload.get("export_short_term_net")
+    if summary_lt is None:
+        summary_lt = payload.get("export_long_term_net")
+    if summary_wash is None:
+        summary_wash = payload.get("export_wash_sale_disallowed")
     lines.append(SUMMARY_TOTALS_TITLE)
+    lines.append(f"Short-term net (export): {_money(summary_st or 0)}")
+    lines.append(f"Long-term net (export): {_money(summary_lt or 0)}")
     lines.append(
-        f"Short-term net (export): {_money(payload.get('export_short_term_net') or 0)}"
-    )
-    lines.append(
-        f"Long-term net (export): {_money(payload.get('export_long_term_net') or 0)}"
-    )
-    lines.append(
-        "Wash-sale disallowed (export): "
-        f"{_money(payload.get('export_wash_sale_disallowed') or 0)}"
+        f"Wash-sale disallowed (export): {_money(summary_wash or 0)}"
     )
     if trade_count:
         lines.append(f"Realized {trade_count} {trade_word}")
@@ -1426,6 +1460,8 @@ def _open_lot_keys(rows: Any) -> list[tuple[Any, ...]]:
         keys.append(
             (
                 row.get("symbol"),
+                str(row.get("contract_label") or ""),
+                bool(row.get("is_short_position")),
                 _as_float(row.get("quantity")),
                 str(row.get("purchase_date") or "")[:10],
             )
@@ -1441,6 +1477,8 @@ def _compact_open_lots(rows: Any) -> list[dict[str, Any]]:
         compact.append(
             {
                 "symbol": row.get("symbol"),
+                "contract_label": str(row.get("contract_label") or ""),
+                "is_short_position": bool(row.get("is_short_position")),
                 "quantity": _as_float(row.get("quantity")),
                 "purchase_date": str(row.get("purchase_date") or "")[:10],
                 "wash_sale_disallowed": _as_float(row.get("wash_sale_disallowed")),
@@ -1493,8 +1531,8 @@ def remember_analysis(analysis_id: str, user_id: str, analysis: dict[str, Any]) 
     )
     # Signed-in analyses attach chains when the durable snapshot is saved.
     # A guest has no snapshot yet. Keep the chains on this in-memory payload
-    # so claiming the analysis on sign-in persists them. PDF rendering
-    # ignores the key. A missing key stays missing. An empty list is kept.
+    # so claiming the analysis on sign-in persists them. A missing key stays
+    # missing and the PDF asks the reader to re-analyze. An empty list is kept.
     if not str(user_id or "").strip():
         chains = analysis.get(WASH_SALE_CHAINS_SNAPSHOT_KEY)
         checks = analysis.get(HARVEST_CHECKS_SNAPSHOT_KEY)
