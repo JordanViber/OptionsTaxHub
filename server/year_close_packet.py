@@ -104,11 +104,15 @@ OPTIONS_WASH_SALE_FAQ = (
 )
 
 COMPARE_TITLE = "1099 vs your export"
-COMPARE_INTRO = (
-    "Two columns, totals only. Broker 1099 uses settlement date; "
-    "this export uses trade date. Short-term and long-term nets include wash-sale disallowed "
+WASH_ADJUSTED_NETS_COPY = (
+    "Short-term and long-term nets include wash-sale disallowed "
     "(1099 definition); wash is also shown separately."
 )
+COMPARE_INTRO = (
+    "Two columns, totals only. Broker 1099 uses settlement date; "
+    "this export uses trade date. " + WASH_ADJUSTED_NETS_COPY
+)
+OPEN_LOT_OPTION_MULTIPLIER = 100
 UNKNOWN_1099_YEAR_COPY = (
     "1099 tax year could not be determined; shown as a supplement — "
     "not a previous-year mismatch and not a same-year compare."
@@ -908,18 +912,44 @@ def _open_lot_label(row: dict[str, Any]) -> str:
     return label
 
 
+def _open_lot_is_option(row: dict[str, Any]) -> bool:
+    return str(row.get("asset_type") or "").strip().lower() == "option"
+
+
+def _open_lot_per_share_basis(row: dict[str, Any]) -> Optional[float]:
+    raw = row.get("cost_basis_per_share")
+    if raw is None or raw == "":
+        return None
+    try:
+        basis = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if basis == 0:
+        return None
+    return basis
+
+
+def _open_lot_total_basis(row: dict[str, Any]) -> Optional[float]:
+    """Per-share basis times quantity, times 100 for options. Wash is not added again."""
+    basis = _open_lot_per_share_basis(row)
+    if basis is None:
+        return None
+    qty = _as_float(row.get("quantity"))
+    multiplier = OPEN_LOT_OPTION_MULTIPLIER if _open_lot_is_option(row) else 1
+    return round(basis * qty * multiplier, 2)
+
+
 def _open_lot_line(row: dict[str, Any]) -> str:
     qty = _as_float(row.get("quantity"))
     opened = _fmt_date(row.get("purchase_date"))
-    basis = _as_float(row.get("cost_basis_per_share"))
-    total = _as_float(row.get("total_cost_basis"))
+    total_basis = _open_lot_total_basis(row)
     parts = [f"{_open_lot_label(row)}  qty {qty:g}"]
     if opened and opened not in ("-", "—"):
         parts.append(opened)
-    if basis:
-        parts.append(f"basis {_money(basis)}")
-    elif total:
-        parts.append(f"cost {_money(total)}")
+    if total_basis is None:
+        parts.append("total basis unknown")
+    else:
+        parts.append(f"total basis {_money(total_basis)}")
     if str(row.get("price_kind") or "").strip() == "fill":
         parts.append("unrealized unknown")
     else:
@@ -1168,6 +1198,8 @@ def packet_plain_text(payload: dict[str, Any]) -> str:
     )
     if trade_count:
         lines.append(f"Realized {trade_count} {trade_word}")
+    if not payload.get("same_year_compare"):
+        lines.append(WASH_ADJUSTED_NETS_COPY)
 
     if payload.get("same_year_compare"):
         lines.append("1099 vs your export is included below.")
