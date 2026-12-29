@@ -38,6 +38,7 @@ from year_close_packet import (
     PACKET_STORE,
     SETTLEMENT_DATE_FAQ,
     UNKNOWN_1099_YEAR_COPY,
+    WASH_ADJUSTED_NETS_COPY,
     _two_col_row,
     adopt_guest_packet,
     build_packet_payload,
@@ -14335,3 +14336,277 @@ def test_jor236_wash_chain_pdf_prints_allocated_replacement_quantity():
     assert "repurchase 2026-03-04  qty 5" in pdf_text
     assert "repurchase 2026-03-04  qty 100" not in pdf_text
     assert "repurchase 2026-03-06" not in pdf_text
+
+
+def _normalized_packet_text(payload: dict) -> str:
+    return " ".join(_pdf_text(render_packet_pdf(payload)).split())
+
+
+def test_jor238_wash_adjusted_nets_sentence_appears_once_for_each_1099_coverage():
+    no_1099 = snapshot_payload_with_wash_sale_chains(
+        build_packet_payload(
+            _jor236_non_1099_analysis(), analysis_id="jor-238-no-1099"
+        ),
+        [],
+    )
+    full_1099 = snapshot_payload_with_wash_sale_chains(
+        build_packet_payload(
+            _jor236_sample_1099_analysis(), analysis_id="jor-238-full-1099"
+        ),
+        [],
+    )
+    partial_analysis = {
+        "analysis_id": "jor-238-partial-1099",
+        "tax_profile": {"tax_year": 2026},
+        "supplemental_1099": {
+            "tax_year": 2026,
+            "short_term_net_gain": -100.0,
+            "long_term_net_gain": 0.0,
+            "short_term_wash_sale_disallowed": 0.0,
+            "long_term_wash_sale_disallowed": 0.0,
+        },
+        "summary": {
+            "realized_summary": {
+                "net_st": -300.0,
+                "net_lt": 0.0,
+                "transactions_count": 2,
+            }
+        },
+        "account_reconciles": [
+            {
+                "kind": "taxable",
+                "key": "individual",
+                "account_name": "Individual",
+                "broker_wash": 0.0,
+                "broker_short_term": -100.0,
+                "broker_long_term": 0.0,
+                "broker_short_term_proceeds": 0.0,
+                "broker_long_term_proceeds": 0.0,
+                "broker_short_term_wash": 0.0,
+                "broker_long_term_wash": 0.0,
+                "export_short_term": -100.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+            {
+                "kind": "taxable",
+                "key": "other",
+                "account_name": "Other",
+                "broker_wash": None,
+                "export_short_term": -200.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+            {
+                "kind": "combined",
+                "note": "One taxable account has no 1099.",
+                "broker_wash": None,
+                "export_short_term": -300.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+        ],
+        "wash_sale_flags": [],
+        "tax_lots": [],
+    }
+    partial_1099 = snapshot_payload_with_wash_sale_chains(
+        build_packet_payload(partial_analysis, analysis_id="jor-238-partial-1099"),
+        [],
+    )
+
+    no_1099_text = _normalized_packet_text(no_1099)
+    full_1099_text = _normalized_packet_text(full_1099)
+    partial_1099_text = _normalized_packet_text(partial_1099)
+
+    assert no_1099["form_1099_applied"] is False
+    assert no_1099["same_year_compare"] is False
+    assert "Short-term net (export):" in no_1099_text
+    assert no_1099_text.count(WASH_ADJUSTED_NETS_COPY) == 1
+
+    assert full_1099["form_1099_applied"] is True
+    assert full_1099["same_year_compare"] is True
+    assert "Short-term net (export):" in full_1099_text
+    assert full_1099_text.count(WASH_ADJUSTED_NETS_COPY) == 1
+
+    assert partial_1099["coverage_note"]
+    assert "Short-term net (export):" in partial_1099_text
+    assert partial_1099_text.count(WASH_ADJUSTED_NETS_COPY) == 1
+
+
+def test_jor238_open_lot_table_prints_total_basis_for_stock_option_fractional_and_short():
+    analysis = _jor236_non_1099_analysis()
+    analysis["tax_lots"] = [
+        {
+            "symbol": "TSLA",
+            "asset_type": "stock",
+            "quantity": 4,
+            "purchase_date": "2026-04-08",
+            "cost_basis_per_share": 425.0,
+            "total_cost_basis": 1700.0,
+            "unrealized_pnl": -156.68,
+            "wash_sale_disallowed": 240.0,
+        },
+        {
+            "symbol": "SOFI",
+            "description": "SOFI 12/18/2026 Call $15.00",
+            "contract_label": "SOFI 12/18/2026 Call $15.00",
+            "asset_type": "option",
+            "is_short_position": False,
+            "price_kind": "fill",
+            "quantity": 1,
+            "purchase_date": "2026-08-10",
+            "cost_basis_per_share": 1.50,
+            "total_cost_basis": 150.0,
+            "unrealized_pnl": 0.0,
+        },
+        {
+            "symbol": "SOFI",
+            "asset_type": "stock",
+            "quantity": 0.5,
+            "purchase_date": "2026-08-05",
+            "cost_basis_per_share": 12.0,
+            "total_cost_basis": 6.0,
+            "unrealized_pnl": 0.58,
+        },
+        {
+            "symbol": "NVDA",
+            "description": "NVDA 6/18/2026 Put $120.00",
+            "contract_label": "NVDA 6/18/2026 Put $120.00",
+            "asset_type": "option",
+            "is_short_position": True,
+            "price_kind": "stated",
+            "quantity": 2,
+            "purchase_date": "2026-04-10",
+            "cost_basis_per_share": 3.2,
+            "total_cost_basis": 640.0,
+            "unrealized_pnl": -40.0,
+        },
+        {
+            "symbol": "AAPL",
+            "asset_type": "stock",
+            "is_short_position": True,
+            "quantity": 3,
+            "purchase_date": "2026-02-01",
+            "cost_basis_per_share": 180.0,
+            "total_cost_basis": 540.0,
+            "unrealized_pnl": 15.0,
+        },
+        {
+            "symbol": "MSFT",
+            "asset_type": "stock",
+            "quantity": 8,
+            "purchase_date": "2026-06-02",
+            "unrealized_pnl": 10.0,
+        },
+    ]
+    payload = build_packet_payload(analysis, analysis_id="jor-238-total-basis")
+    payload = snapshot_payload_with_wash_sale_chains(payload, [])
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+    lots_by_symbol = {
+        (row["symbol"], row.get("purchase_date")): row for row in payload["open_lots"]
+    }
+
+    assert lots_by_symbol[("TSLA", "2026-04-08")]["cost_basis_per_share"] == 425.0
+    assert lots_by_symbol[("SOFI", "2026-08-10")]["cost_basis_per_share"] == 1.50
+    assert "TSLA  qty 4  2026-04-08  total basis $1,700.00" in pdf_text
+    assert "wash $240.00" in pdf_text
+    assert "total basis $1,940.00" not in pdf_text
+    assert "SOFI 12/18/2026 Call $15.00  qty 1  2026-08-10  total basis $150.00" in pdf_text
+    assert "SOFI  qty 0.5  2026-08-05  total basis $6.00" in pdf_text
+    assert (
+        "short NVDA 6/18/2026 Put $120.00  qty 2  2026-04-10  total basis $640.00"
+        in pdf_text
+    )
+    assert "short AAPL  qty 3  2026-02-01  total basis $540.00" in pdf_text
+    assert "MSFT  qty 8  2026-06-02  total basis unknown" in pdf_text
+    assert "basis $425.00" not in pdf_text
+    assert "basis $1.50" not in pdf_text
+
+
+def test_jor238_positions_fallback_treats_avg_cost_as_per_share():
+    analysis = _jor236_non_1099_analysis()
+    analysis["tax_lots"] = []
+    analysis["positions"] = [
+        {
+            "symbol": "TSLA",
+            "asset_type": "stock",
+            "quantity": 4,
+            "earliest_purchase_date": "2026-04-08",
+            "avg_cost_basis": 425.0,
+            "total_cost_basis": 1700.0,
+            "unrealized_pnl": -156.68,
+        },
+        {
+            "symbol": "SOFI",
+            "display_label": "SOFI 12/18/2026 Call $15.00",
+            "contract_label": "SOFI 12/18/2026 Call $15.00",
+            "asset_type": "option",
+            "quantity": 1,
+            "earliest_purchase_date": "2026-08-10",
+            "avg_cost_basis": 1.50,
+            "total_cost_basis": 150.0,
+            "unrealized_pnl": 0.0,
+            "price_kind": "fill",
+        },
+        {
+            "symbol": "NVDA",
+            "display_label": "NVDA 6/18/2026 Put $120.00",
+            "contract_label": "NVDA 6/18/2026 Put $120.00",
+            "asset_type": "option",
+            "is_short_position": True,
+            "quantity": 2,
+            "earliest_purchase_date": "2026-04-10",
+            "avg_cost_basis": 3.2,
+            "total_cost_basis": 640.0,
+            "unrealized_pnl": -40.0,
+        },
+    ]
+    payload = build_packet_payload(analysis, analysis_id="jor-238-positions")
+    payload = snapshot_payload_with_wash_sale_chains(payload, [])
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+
+    assert payload["open_lots"][0]["cost_basis_per_share"] == 425.0
+    assert payload["open_lots"][1]["cost_basis_per_share"] == 1.50
+    assert "TSLA  qty 4  2026-04-08  total basis $1,700.00" in pdf_text
+    assert "SOFI 12/18/2026 Call $15.00  qty 1  2026-08-10  total basis $150.00" in pdf_text
+    assert (
+        "short NVDA 6/18/2026 Put $120.00  qty 2  2026-04-10  total basis $640.00"
+        in pdf_text
+    )
+    assert "total basis $15,000.00" not in pdf_text
+
+
+def test_jor238_guest_claim_keeps_stored_per_share_basis():
+    analysis = _jor236_non_1099_analysis()
+    analysis_id = "jor-238-claim-basis"
+    analysis["analysis_id"] = analysis_id
+    analysis["suggestions"] = [
+        {
+            **(analysis.get("suggestions") or [{}])[0],
+            "suggestion_id": "NVDA::tax_lot::2026-05-01::2026-05-01",
+        }
+    ]
+    analysis["tax_lots"] = [
+        {
+            "symbol": "TSLA",
+            "asset_type": "stock",
+            "quantity": 4,
+            "purchase_date": "2026-04-08",
+            "cost_basis_per_share": 425.0,
+            "total_cost_basis": 1700.0,
+            "unrealized_pnl": -156.68,
+            "wash_sale_disallowed": 240.0,
+        }
+    ]
+    remember_analysis(analysis_id, "", analysis)
+    stored = get_payload(analysis_id)
+    claimed = claimable_guest_packet_payload(
+        analysis_id, "test-user-123", _compact_client_analysis(analysis)
+    )
+
+    assert stored is not None
+    assert stored["open_lots"][0]["cost_basis_per_share"] == 425.0
+    assert claimed is not None
+    assert claimed["open_lots"][0]["cost_basis_per_share"] == 425.0
+    pdf_text = _pdf_text(render_packet_pdf(claimed))
+    assert "total basis $1,700.00" in pdf_text
