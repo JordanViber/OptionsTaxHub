@@ -104,6 +104,7 @@ import {
   buildHarvestTeasers,
   formatUsd,
   harvestTeaserTotals,
+  lockedPreviewLotLossCopy,
   purchaseFillUnknownCopy,
 } from "@/lib/harvestPreview";
 import { useAuth } from "@/app/context/auth";
@@ -611,11 +612,7 @@ function getRecommendedNextSteps(
     );
     const totals = harvestTeaserTotals(teasers);
     if (totals.count > 0) {
-      steps.push(
-        `${totals.count} lot${totals.count === 1 ? "" : "s"} show ${formatUsd(
-          totals.totalLoss,
-        )} in unrealized losses. The $49 PDF adds sell instructions, replacements, wash chains, and harvest notes.`,
-      );
+      steps.push(lockedPreviewLotLossCopy(totals.count, formatUsd(totals.totalLoss)));
     } else if (totals.unknownLossCount === 0) {
       steps.push(
         "This page shows the free compare. The $49 PDF adds harvest notes, wash chains, and lot-level 1099 reconciliation.",

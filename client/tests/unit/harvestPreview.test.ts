@@ -1,6 +1,9 @@
 import {
   buildHarvestTeasers,
   harvestTeaserTotals,
+  lockedPreviewLotLossCopy,
+  lotsWithLossesCopy,
+  lotsWithUnrealizedLossesCopy,
 } from "../../lib/harvestPreview";
 import type { HarvestingSuggestion, Position } from "../../lib/types";
 
@@ -164,5 +167,18 @@ describe("harvestTeaserTotals", () => {
     expect(totals.count).toBe(1);
     expect(totals.totalLoss).toBe(400);
     expect(totals.unknownLossCount).toBe(1);
+  });
+
+  it("pluralizes locked preview lot copy", () => {
+    expect(lotsWithLossesCopy(1)).toBe("1 lot with losses");
+    expect(lotsWithLossesCopy(3)).toBe("3 lots with losses");
+    expect(lotsWithUnrealizedLossesCopy(1)).toBe("1 lot with unrealized losses");
+    expect(lotsWithUnrealizedLossesCopy(2)).toBe("2 lots with unrealized losses");
+    expect(lockedPreviewLotLossCopy(1, "$400")).toBe(
+      "1 lot shows $400 in unrealized losses. The $49 PDF adds sell instructions, replacements, wash chains, and harvest notes.",
+    );
+    expect(lockedPreviewLotLossCopy(2, "$800")).toBe(
+      "2 lots show $800 in unrealized losses. The $49 PDF adds sell instructions, replacements, wash chains, and harvest notes.",
+    );
   });
 });

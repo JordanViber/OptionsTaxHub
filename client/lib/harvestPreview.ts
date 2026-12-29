@@ -29,6 +29,20 @@ export function purchaseFillUnknownCopy(count: number): string {
   return `${count} ${noun} your CSV purchase price, no live quote, loss unknown.`;
 }
 
+export function lotsWithLossesCopy(count: number): string {
+  return `${count} ${count === 1 ? "lot" : "lots"} with losses`;
+}
+
+export function lotsWithUnrealizedLossesCopy(count: number): string {
+  return `${count} ${count === 1 ? "lot" : "lots"} with unrealized losses`;
+}
+
+export function lockedPreviewLotLossCopy(count: number, lossUsd: string): string {
+  const noun = count === 1 ? "lot" : "lots";
+  const verb = count === 1 ? "shows" : "show";
+  return `${count} ${noun} ${verb} ${lossUsd} in unrealized losses. The $49 PDF adds sell instructions, replacements, wash chains, and harvest notes.`;
+}
+
 function isPurchaseFill(teaser: HarvestTeaser): boolean {
   return Boolean(teaser.priceNote) || Boolean(teaser.reviewOnly);
 }

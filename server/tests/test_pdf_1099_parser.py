@@ -125,7 +125,8 @@ def test_live_2024_blank_cusip_option_lots_reach_the_worksheet(
     text = lot_match_plain_text(
         {"lot_match_report": report.model_dump(mode="json")}
     )
-    assert "1099_only CLSK" in text or "1099_only BTDR" in text
+    assert "1099 only CLSK" in text or "1099 only BTDR" in text
+    assert "1099_only" not in text
 
 
 def test_parse_robinhood_1099_pdf_handles_missing_totals_and_unknown_year(monkeypatch):

@@ -35,6 +35,7 @@ WASH_SALE_CHAINS_SNAPSHOT_KEY = "wash_sale_chains"
 # may only have counts. PDF text ignores this key.
 HARVEST_CHECKS_SNAPSHOT_KEY = "harvest_checks"
 WASH_SALE_CHAINS_REANALYZE_HINT = "Re-analyze to see wash-sale chains"
+OPEN_LOTS_REANALYZE_HINT = "Re-analyze to see the lot table"
 PACKET_PRODUCT_NAME = "Year-close packet"
 PACKET_METADATA_PRODUCT = "year_close_packet"
 # Stripe Checkout left-rail copy. Name stays recognizable; description sells
@@ -74,10 +75,26 @@ LOT_MATCH_TITLE = "Lot-matched 1099-B"
 LOT_MATCH_INTRO = (
     "Reconciliation worksheet, not a filed Form 8949. "
     "Matched: paired lots whose 1099 sold date equals the export trade date. "
-    "Gap: paired lots with a settlement vs trade-date split (matched_settlement_gap). "
-    "Unmatched: 1099_only (on the 1099, not in the export) and csv_only "
+    "Gap: paired lots with a settlement vs trade-date split. "
+    "Unmatched: 1099 only (on the 1099, not in the export) and export only "
     "(in the export, not on the 1099)."
 )
+OPEN_LOTS_TITLE = "Lot table"
+WASH_CHAINS_TITLE = "Wash-sale chains"
+SUMMARY_TOTALS_TITLE = "Summary totals"
+LOT_STATUS_LABELS = {
+    "matched": "Matched",
+    "matched_settlement_gap": "Settlement gap",
+    "1099_only": "1099 only",
+    "csv_only": "Export only",
+}
+WASH_CHAIN_STATUS_LABELS = {
+    "matches": "Matches",
+    "differs": "Differs",
+    "not_on_1099": "Not on your 1099",
+    "on_1099_only": "On your 1099 only",
+    "not_compared": "Not compared",
+}
 LINES_PER_PDF_PAGE = 42
 PDF_WRAP_WIDTH = 96
 
@@ -559,6 +576,7 @@ def build_packet_payload(
     wash_lots = csv_wash_sale_lots(analysis)
     account_rows = _account_rows(analysis)
     compares = _account_compares(account_rows)
+    whole_export = export_realized_totals(analysis)
     st_proceeds = _as_float((supplemental or {}).get("short_term_proceeds"))
     lt_proceeds = _as_float((supplemental or {}).get("long_term_proceeds"))
     wash_1099 = combined_1099_wash_sale_disallowed(supplemental)
@@ -568,7 +586,7 @@ def build_packet_payload(
         form_1099_tax_year, analysis_tax_year
     )
     unknown_year = bool(supplemental) and form_1099_tax_year is None
-    export_totals = export_realized_totals(analysis)
+    export_totals = whole_export
     broker_name = (supplemental or {}).get("broker_name") or ""
     short_term_net = _as_float((supplemental or {}).get("short_term_net_gain"))
     long_term_net = _as_float((supplemental or {}).get("long_term_net_gain"))
@@ -605,6 +623,7 @@ def build_packet_payload(
         prior_year_supplement = account_view["prior_year_supplement"]
     lot_report = _lot_match_payload(analysis.get("lot_match_report"))
     harvest = harvest_opportunities(analysis)
+    realized = _realized_summary(analysis) or {}
     return {
         "analysis_id": analysis_id or analysis.get("analysis_id") or "",
         "product_name": PACKET_PRODUCT_NAME,
@@ -630,13 +649,102 @@ def build_packet_payload(
         "export_short_term_net": export_totals["short_term_net"],
         "export_long_term_net": export_totals["long_term_net"],
         "export_wash_sale_disallowed": export_totals["wash_sale_disallowed"],
+        "summary_export_short_term_net": whole_export["short_term_net"],
+        "summary_export_long_term_net": whole_export["long_term_net"],
+        "summary_export_wash_sale_disallowed": whole_export["wash_sale_disallowed"],
         "csv_wash_sale_lots": wash_lots,
         "harvest_opportunities": harvest,
         "lot_match_report": lot_report,
+        "open_lots": open_lots_from_analysis(analysis),
+        "export_transactions_count": _as_int(realized.get("transactions_count")) or 0,
         "settlement_date_faq": SETTLEMENT_DATE_FAQ,
         "options_wash_sale_faq": OPTIONS_WASH_SALE_FAQ,
         "compare_gap_copy": COMPARE_GAP_COPY if same_year else "",
     }
+
+
+def _human_status_label(status: Any, labels: dict[str, str]) -> str:
+    key = str(status or "").strip()
+    if key in labels:
+        return labels[key]
+    if "_" in key:
+        return key.replace("_", " ")
+    return key
+
+
+def lot_status_label(status: Any) -> str:
+    return _human_status_label(status, LOT_STATUS_LABELS) or "Lot"
+
+
+def wash_chain_status_label(
+    status: Any,
+    difference: Any = None,
+    cross_account: bool = False,
+) -> str:
+    key = str(status or "").strip()
+    if cross_account and key == "not_on_1099":
+        return "Not on your 1099: cross-account"
+    if key == "differs":
+        return f"Differs by {_money(_as_float(difference))}"
+    return _human_status_label(key, WASH_CHAIN_STATUS_LABELS) or "Not compared"
+
+
+def open_lots_from_analysis(analysis: dict[str, Any]) -> list[dict[str, Any]]:
+    """Compact open-lot rows for a paid packet that has no 1099 lot match."""
+    rows: list[dict[str, Any]] = []
+    for raw in analysis.get("tax_lots") or []:
+        if hasattr(raw, "model_dump"):
+            raw = raw.model_dump(mode="json")
+        if not isinstance(raw, dict):
+            continue
+        symbol = str(raw.get("symbol") or raw.get("description") or "").strip()
+        if not symbol:
+            continue
+        pnl = raw.get("unrealized_pnl")
+        rows.append(
+            {
+                "symbol": symbol,
+                "description": str(raw.get("description") or "").strip(),
+                "contract_label": str(raw.get("contract_label") or "").strip(),
+                "asset_type": str(raw.get("asset_type") or "").strip(),
+                "is_short_position": bool(raw.get("is_short_position")),
+                "price_kind": str(raw.get("price_kind") or "").strip() or None,
+                "quantity": _as_float(raw.get("quantity")),
+                "purchase_date": str(raw.get("purchase_date") or "")[:10],
+                "cost_basis_per_share": _as_float(raw.get("cost_basis_per_share")),
+                "total_cost_basis": _as_float(raw.get("total_cost_basis")),
+                "unrealized_pnl": None if pnl is None else _as_float(pnl),
+                "wash_sale_disallowed": _as_float(raw.get("wash_sale_disallowed")),
+            }
+        )
+    if rows:
+        return rows
+    for raw in analysis.get("positions") or []:
+        if hasattr(raw, "model_dump"):
+            raw = raw.model_dump(mode="json")
+        if not isinstance(raw, dict):
+            continue
+        symbol = str(raw.get("symbol") or raw.get("display_label") or "").strip()
+        if not symbol:
+            continue
+        pnl = raw.get("unrealized_pnl")
+        rows.append(
+            {
+                "symbol": symbol,
+                "description": str(raw.get("display_label") or "").strip(),
+                "contract_label": str(raw.get("contract_label") or "").strip(),
+                "asset_type": str(raw.get("asset_type") or "").strip(),
+                "is_short_position": bool(raw.get("is_short_position")),
+                "price_kind": str(raw.get("price_kind") or "").strip() or None,
+                "quantity": _as_float(raw.get("quantity")),
+                "purchase_date": str(raw.get("earliest_purchase_date") or "")[:10],
+                "cost_basis_per_share": _as_float(raw.get("avg_cost_basis")),
+                "total_cost_basis": _as_float(raw.get("total_cost_basis")),
+                "unrealized_pnl": None if pnl is None else _as_float(pnl),
+                "wash_sale_disallowed": 0.0,
+            }
+        )
+    return rows
 
 
 def _lot_match_payload(raw: Any) -> dict[str, Any] | None:
@@ -782,12 +890,124 @@ def harvest_plain_text(payload: dict[str, Any]) -> str:
 def _lot_line(row: dict[str, Any]) -> str:
     symbol = row.get("symbol") or row.get("description") or "UNKNOWN"
     qty = _as_float(row.get("quantity"))
-    status = row.get("status") or ""
+    status = lot_status_label(row.get("status"))
     return (
         f"{status} {symbol} qty {qty:g}  "
         f"1099 {_fmt_date(row.get('date_sold_1099'))} {_money(row.get('proceeds_1099') or 0)}  "
         f"export {_fmt_date(row.get('export_trade_date'))} {_money(row.get('proceeds_export') or 0)}"
     )
+
+
+def _open_lot_label(row: dict[str, Any]) -> str:
+    symbol = str(row.get("symbol") or "UNKNOWN").strip() or "UNKNOWN"
+    contract = str(row.get("contract_label") or row.get("description") or "").strip()
+    asset_type = str(row.get("asset_type") or "").strip().lower()
+    label = contract if asset_type == "option" and contract else symbol
+    if row.get("is_short_position"):
+        return f"short {label}"
+    return label
+
+
+def _open_lot_line(row: dict[str, Any]) -> str:
+    qty = _as_float(row.get("quantity"))
+    opened = _fmt_date(row.get("purchase_date"))
+    basis = _as_float(row.get("cost_basis_per_share"))
+    total = _as_float(row.get("total_cost_basis"))
+    parts = [f"{_open_lot_label(row)}  qty {qty:g}"]
+    if opened and opened not in ("-", "—"):
+        parts.append(opened)
+    if basis:
+        parts.append(f"basis {_money(basis)}")
+    elif total:
+        parts.append(f"cost {_money(total)}")
+    if str(row.get("price_kind") or "").strip() == "fill":
+        parts.append("unrealized unknown")
+    else:
+        pnl = row.get("unrealized_pnl")
+        if pnl is not None:
+            parts.append(f"unrealized {_money(_as_float(pnl))}")
+    wash = _as_float(row.get("wash_sale_disallowed"))
+    if wash:
+        parts.append(f"wash {_money(wash)}")
+    return "  ".join(parts)
+
+
+def open_lots_plain_text(payload: dict[str, Any]) -> str:
+    lines = [OPEN_LOTS_TITLE, "Open lots from this export.", ""]
+    if "open_lots" not in payload:
+        lines.append(OPEN_LOTS_REANALYZE_HINT)
+        return "\n".join(lines)
+    rows = [row for row in (payload.get("open_lots") or []) if isinstance(row, dict)]
+    if rows:
+        lines.extend(_open_lot_line(row) for row in rows)
+    else:
+        lines.append("None this run.")
+    return "\n".join(lines)
+
+
+def _chain_get(item: Any, key: str, default: Any = None) -> Any:
+    if isinstance(item, dict):
+        return item.get(key, default)
+    return getattr(item, key, default)
+
+
+def _wash_chain_lines(chain: Any) -> list[str]:
+    symbol = _chain_get(chain, "symbol") or "UNKNOWN"
+    status = wash_chain_status_label(
+        _chain_get(chain, "reconcile_status"),
+        _chain_get(chain, "difference"),
+        bool(_chain_get(chain, "cross_account")),
+    )
+    lines = [f"{symbol}  {status}"]
+    english = str(_chain_get(chain, "plain_english") or "").strip()
+    if english:
+        lines.append(english)
+    hops = _chain_get(chain, "hops") or []
+    for hop in hops:
+        sale = _fmt_date(_chain_get(hop, "sale_date"))
+        qty = _as_float(_chain_get(hop, "sale_quantity"))
+        disallowed = _as_float(_chain_get(hop, "disallowed_loss"))
+        hop_bits = [f"sale {sale}", f"qty {qty:g}"]
+        if disallowed:
+            hop_bits.append(f"disallowed {_money(disallowed)}")
+        hop_status = wash_chain_status_label(
+            _chain_get(hop, "reconcile_status"),
+            _chain_get(hop, "difference"),
+            bool(_chain_get(hop, "cross_account")),
+        )
+        if hop_status:
+            hop_bits.append(hop_status)
+        lines.append("  " + "  ".join(hop_bits))
+        for buy in _chain_get(hop, "replacement_buys") or []:
+            allocated = _chain_get(buy, "allocated_quantity")
+            if allocated is None:
+                buy_qty = _as_float(_chain_get(buy, "quantity"))
+            else:
+                buy_qty = _as_float(allocated)
+                if buy_qty <= 0:
+                    continue
+            buy_date = _fmt_date(_chain_get(buy, "activity_date"))
+            lines.append(f"  repurchase {buy_date}  qty {buy_qty:g}")
+    return lines
+
+
+def wash_chain_plain_text(payload: dict[str, Any]) -> str:
+    """Wash-sale chain section for the paid PDF."""
+    lines = [WASH_CHAINS_TITLE, ""]
+    if WASH_SALE_CHAINS_SNAPSHOT_KEY not in payload:
+        lines.append(WASH_SALE_CHAINS_REANALYZE_HINT)
+        return "\n".join(lines)
+    chains = payload.get(WASH_SALE_CHAINS_SNAPSHOT_KEY)
+    if not isinstance(chains, list):
+        lines.append(WASH_SALE_CHAINS_REANALYZE_HINT)
+        return "\n".join(lines)
+    if not chains:
+        lines.append("None this run.")
+        return "\n".join(lines)
+    for chain in chains:
+        lines.extend(_wash_chain_lines(chain))
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 def lot_match_plain_text(payload: dict[str, Any]) -> str:
@@ -929,8 +1149,28 @@ def packet_plain_text(payload: dict[str, Any]) -> str:
     if analysis_year is not None:
         lines.append(f"CSV analysis tax year: {analysis_year}")
 
+    trade_count = _as_int(payload.get("export_transactions_count")) or 0
+    trade_word = "trade" if trade_count == 1 else "trades"
+    summary_st = payload.get("summary_export_short_term_net")
+    summary_lt = payload.get("summary_export_long_term_net")
+    summary_wash = payload.get("summary_export_wash_sale_disallowed")
+    if summary_st is None:
+        summary_st = payload.get("export_short_term_net")
+    if summary_lt is None:
+        summary_lt = payload.get("export_long_term_net")
+    if summary_wash is None:
+        summary_wash = payload.get("export_wash_sale_disallowed")
+    lines.append(SUMMARY_TOTALS_TITLE)
+    lines.append(f"Short-term net (export): {_money(summary_st or 0)}")
+    lines.append(f"Long-term net (export): {_money(summary_lt or 0)}")
+    lines.append(
+        f"Wash-sale disallowed (export): {_money(summary_wash or 0)}"
+    )
+    if trade_count:
+        lines.append(f"Realized {trade_count} {trade_word}")
+
     if payload.get("same_year_compare"):
-        lines.append("1099 vs your export is included as a dedicated page.")
+        lines.append("1099 vs your export is included below.")
     elif payload.get("unknown_1099_year") or (
         payload.get("form_1099_applied") and payload.get("form_1099_tax_year") is None
     ):
@@ -1121,23 +1361,27 @@ def code_w_plain_text(payload: dict[str, Any]) -> str:
     return "Form 8949 code W\n" + "\n".join(lines)
 
 
+def packet_document_plain_text(payload: dict[str, Any]) -> str:
+    """Full paid-packet text. Sections flow onto shared pages."""
+    sections = [packet_plain_text(payload)]
+    if payload.get("harvest_opportunities"):
+        sections.append(harvest_plain_text(payload))
+    if payload.get("same_year_compare"):
+        sections.append(same_year_compare_plain_text(payload))
+    if payload.get("lot_match_report"):
+        sections.append(lot_match_plain_text(payload))
+    else:
+        sections.append(open_lots_plain_text(payload))
+    sections.append(wash_chain_plain_text(payload))
+    code_page = code_w_plain_text(payload)
+    if code_page:
+        sections.append(code_page)
+    return "\n\n".join(section for section in sections if section)
+
+
 def render_packet_pdf(payload: dict[str, Any]) -> bytes:
     """Server-side PDF from the structured payload (no extra PDF library)."""
-    code_page = code_w_plain_text(payload)
-    payload = _without_wash_sale_chains(payload)
-    pages = [packet_plain_text(payload)]
-    if payload.get("harvest_opportunities"):
-        pages.append(harvest_plain_text(payload))
-    if payload.get("same_year_compare"):
-        pages.append(same_year_compare_plain_text(payload))
-    if payload.get("lot_match_report"):
-        pages.append(lot_match_plain_text(payload))
-    if code_page:
-        pages.append(code_page)
-    streams: list[bytes] = []
-    for page in pages:
-        streams.extend(_page_streams_from_text(page))
-    return _assemble_pdf(streams)
+    return _assemble_pdf(_page_streams_from_text(packet_document_plain_text(payload)))
 
 
 def _lot_report_has_rows(report: Any) -> bool:
@@ -1214,6 +1458,53 @@ def _payload_preserving_harvest(
     return merged
 
 
+def _open_lot_keys(rows: Any) -> list[tuple[Any, ...]]:
+    keys: list[tuple[Any, ...]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        keys.append(
+            (
+                row.get("symbol"),
+                _as_float(row.get("quantity")),
+                str(row.get("purchase_date") or "")[:10],
+            )
+        )
+    return keys
+
+
+def _compact_open_lots(rows: Any) -> list[dict[str, Any]]:
+    compact: list[dict[str, Any]] = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        compact.append(
+            {
+                "symbol": row.get("symbol"),
+                "quantity": _as_float(row.get("quantity")),
+                "purchase_date": str(row.get("purchase_date") or "")[:10],
+                "wash_sale_disallowed": _as_float(row.get("wash_sale_disallowed")),
+            }
+        )
+    return compact
+
+
+def _payload_preserving_open_lots(
+    existing_payload: dict[str, Any] | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Do not let compact client JSON wipe open-lot rows stored for the PDF."""
+    stored = (existing_payload or {}).get("open_lots")
+    if not stored:
+        return payload
+    incoming = payload.get("open_lots") or []
+    if incoming and _open_lot_keys(incoming) != _open_lot_keys(stored):
+        return payload
+    merged = dict(payload)
+    merged["open_lots"] = stored
+    return merged
+
+
 def _packet_store_id(analysis_id: str) -> str:
     """PACKET_STORE key. UUIDs are canonical; other ids are stripped only."""
     if not isinstance(analysis_id, str):
@@ -1233,14 +1524,17 @@ def remember_analysis(analysis_id: str, user_id: str, analysis: dict[str, Any]) 
     if not isinstance(existing_payload, dict):
         existing_payload = None
     preserved = _analysis_preserving_lot_rows(existing_payload, analysis)
-    payload = _payload_preserving_harvest(
+    payload = _payload_preserving_open_lots(
         existing_payload,
-        build_packet_payload(preserved, analysis_id=analysis_id),
+        _payload_preserving_harvest(
+            existing_payload,
+            build_packet_payload(preserved, analysis_id=analysis_id),
+        ),
     )
     # Signed-in analyses attach chains when the durable snapshot is saved.
     # A guest has no snapshot yet. Keep the chains on this in-memory payload
-    # so claiming the analysis on sign-in persists them. PDF rendering
-    # ignores the key. A missing key stays missing. An empty list is kept.
+    # so claiming the analysis on sign-in persists them. A missing key stays
+    # missing and the PDF asks the reader to re-analyze. An empty list is kept.
     if not str(user_id or "").strip():
         chains = analysis.get(WASH_SALE_CHAINS_SNAPSHOT_KEY)
         checks = analysis.get(HARVEST_CHECKS_SNAPSHOT_KEY)
@@ -1351,6 +1645,8 @@ def _public_packet_payload(payload: dict[str, Any]) -> dict[str, Any]:
     # Display chains are not part of the guest-claim or counts comparison.
     public.pop(WASH_SALE_CHAINS_SNAPSHOT_KEY, None)
     public.pop(HARVEST_CHECKS_SNAPSHOT_KEY, None)
+    if "open_lots" in public:
+        public["open_lots"] = _compact_open_lots(public.get("open_lots"))
     report = public.get("lot_match_report")
     if isinstance(report, dict):
         for key in _PACKET_LOT_LIST_KEYS:
@@ -1483,6 +1779,14 @@ def get_payload(analysis_id: str) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _comparable_packet_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Drop display-only chain keys and compact open lots for snapshot copy."""
+    comparable = dict(_without_wash_sale_chains(payload))
+    if "open_lots" in comparable:
+        comparable["open_lots"] = _compact_open_lots(comparable.get("open_lots"))
+    return comparable
+
+
 def copy_packet_payload_to_id(
     source_analysis_id: str,
     target_analysis_id: str,
@@ -1509,7 +1813,7 @@ def copy_packet_payload_to_id(
         )
         # Chains are display metadata. A rebuilt analysis omits them, and
         # that must not block copying the stored document, chains included.
-        if _without_wash_sale_chains(expected) != _without_wash_sale_chains(payload):
+        if _comparable_packet_payload(expected) != _comparable_packet_payload(payload):
             return False
     existing_target = PACKET_STORE.get(target_analysis_id)
     if existing_target and not _same_packet_owner(

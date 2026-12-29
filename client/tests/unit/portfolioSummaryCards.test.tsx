@@ -66,6 +66,17 @@ describe("PortfolioSummaryCards", () => {
     expect(screen.getByText("3 lots with losses")).toBeInTheDocument();
   });
 
+  it("uses singular lot copy when one lot has losses", () => {
+    render(
+      <PortfolioSummaryCards
+        summary={{ ...baseSummary, lots_with_losses: 1 }}
+      />,
+    );
+
+    expect(screen.getByText("1 lot with losses")).toBeInTheDocument();
+    expect(screen.queryByText("1 lots with losses")).not.toBeInTheDocument();
+  });
+
   it("shows 'From harvesting losses' when no wash-sale flags", () => {
     render(<PortfolioSummaryCards summary={baseSummary} />);
 
@@ -137,7 +148,7 @@ describe("PortfolioSummaryCards", () => {
 
     expect(
       screen.getByText(
-        /1 lots with unrealized losses\. Unlock the \$49 plan/,
+        /1 lot with unrealized losses\. Unlock the \$49 plan/,
       ),
     ).toBeInTheDocument();
     expect(screen.getByTestId("summary-unknown-loss-count")).toHaveTextContent(
