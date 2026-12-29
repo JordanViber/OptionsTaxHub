@@ -1460,8 +1460,6 @@ def _open_lot_keys(rows: Any) -> list[tuple[Any, ...]]:
         keys.append(
             (
                 row.get("symbol"),
-                str(row.get("contract_label") or ""),
-                bool(row.get("is_short_position")),
                 _as_float(row.get("quantity")),
                 str(row.get("purchase_date") or "")[:10],
             )
@@ -1477,8 +1475,6 @@ def _compact_open_lots(rows: Any) -> list[dict[str, Any]]:
         compact.append(
             {
                 "symbol": row.get("symbol"),
-                "contract_label": str(row.get("contract_label") or ""),
-                "is_short_position": bool(row.get("is_short_position")),
                 "quantity": _as_float(row.get("quantity")),
                 "purchase_date": str(row.get("purchase_date") or "")[:10],
                 "wash_sale_disallowed": _as_float(row.get("wash_sale_disallowed")),

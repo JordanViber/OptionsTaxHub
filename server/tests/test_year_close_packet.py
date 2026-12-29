@@ -14186,6 +14186,41 @@ def test_jor236_open_lot_table_keeps_option_identity_and_fill_pnl_unknown():
     assert "unrealized $-40.00" in pdf_text
 
 
+def test_jor236_compact_guest_claim_keeps_option_lot_identity():
+    analysis = _jor236_non_1099_analysis()
+    analysis_id = "jor-236-option-claim"
+    analysis["analysis_id"] = analysis_id
+    analysis["suggestions"] = [
+        {
+            **(analysis.get("suggestions") or [{}])[0],
+            "suggestion_id": "NVDA::tax_lot::2026-05-01::2026-05-01",
+        }
+    ]
+    analysis["tax_lots"] = [
+        {
+            "symbol": "NVDA",
+            "description": "NVDA 6/18/2026 Call $140.00",
+            "contract_label": "NVDA 6/18/2026 Call $140.00",
+            "asset_type": "option",
+            "is_short_position": True,
+            "price_kind": "fill",
+            "quantity": 1,
+            "purchase_date": "2026-04-02",
+            "cost_basis_per_share": 4.5,
+            "total_cost_basis": 450.0,
+            "unrealized_pnl": 0.0,
+            "wash_sale_disallowed": 0.0,
+        }
+    ]
+    remember_analysis(analysis_id, "", analysis)
+    claimed = claimable_guest_packet_payload(
+        analysis_id, "test-user-123", _compact_client_analysis(analysis)
+    )
+    assert claimed is not None
+    assert claimed["open_lots"][0]["contract_label"] == "NVDA 6/18/2026 Call $140.00"
+    assert claimed["open_lots"][0]["is_short_position"] is True
+
+
 def test_jor236_summary_totals_use_whole_export_when_1099_covers_one_account():
     analysis = {
         "analysis_id": "jor-236-partial-1099",
