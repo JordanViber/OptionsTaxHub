@@ -979,8 +979,14 @@ def _wash_chain_lines(chain: Any) -> list[str]:
             hop_bits.append(hop_status)
         lines.append("  " + "  ".join(hop_bits))
         for buy in _chain_get(hop, "replacement_buys") or []:
+            allocated = _chain_get(buy, "allocated_quantity")
+            if allocated is None:
+                buy_qty = _as_float(_chain_get(buy, "quantity"))
+            else:
+                buy_qty = _as_float(allocated)
+                if buy_qty <= 0:
+                    continue
             buy_date = _fmt_date(_chain_get(buy, "activity_date"))
-            buy_qty = _as_float(_chain_get(buy, "quantity"))
             lines.append(f"  repurchase {buy_date}  qty {buy_qty:g}")
     return lines
 

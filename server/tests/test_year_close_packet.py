@@ -14044,7 +14044,11 @@ def _jor236_chains() -> list[dict]:
                     "disallowed_loss": 384.0,
                     "reconcile_status": "not_on_1099",
                     "replacement_buys": [
-                        {"activity_date": "2026-03-04", "quantity": 12}
+                        {
+                            "activity_date": "2026-03-04",
+                            "quantity": 12,
+                            "allocated_quantity": 12,
+                        }
                     ],
                 }
             ],
@@ -14073,6 +14077,7 @@ def test_jor236_paid_non_1099_pdf_has_summary_lots_and_wash_chains():
     assert "SPY  qty 8" in pdf_text
     assert "Wash-sale chains" in pdf_text
     assert "You sold 12 NVDA at a loss" in pdf_text
+    assert "repurchase 2026-03-04  qty 12" in pdf_text
     assert "Not on your 1099" in pdf_text
     assert "Harvest queue" in pdf_text
     _assert_no_raw_pdf_enums(pdf_text)
@@ -14105,6 +14110,7 @@ def test_jor236_paid_sample_1099_pdf_has_summary_lots_chains_and_labels():
     assert "Export only META" in pdf_text
     assert "Wash-sale chains" in pdf_text
     assert "You sold 12 NVDA at a loss" in pdf_text
+    assert "repurchase 2026-03-04  qty 12" in pdf_text
     _assert_no_raw_pdf_enums(pdf_text)
 
     sparse_pages = []
@@ -14287,3 +14293,45 @@ def test_jor236_summary_totals_use_whole_export_when_1099_covers_one_account():
     assert "Short-term net (export): $-300.00" in summary
     assert "Realized 2 trades" in summary
     assert "Short-term net (export): $-100.00" not in summary
+
+
+def test_jor236_wash_chain_pdf_prints_allocated_replacement_quantity():
+    payload = build_packet_payload(
+        _jor236_non_1099_analysis(), analysis_id="jor-236-allocated-qty"
+    )
+    chains = [
+        {
+            "chain_id": "NVDA:2026-02-18:5:e0",
+            "symbol": "NVDA",
+            "reconcile_status": "not_on_1099",
+            "plain_english": (
+                "You sold 5 NVDA at a loss and bought 5 back inside 30 days."
+            ),
+            "hops": [
+                {
+                    "sale_date": "2026-02-18",
+                    "sale_quantity": 5,
+                    "disallowed_loss": 160.0,
+                    "reconcile_status": "not_on_1099",
+                    "replacement_buys": [
+                        {
+                            "activity_date": "2026-03-04",
+                            "quantity": 100,
+                            "allocated_quantity": 5,
+                        },
+                        {
+                            "activity_date": "2026-03-06",
+                            "quantity": 20,
+                            "allocated_quantity": 0,
+                        },
+                    ],
+                }
+            ],
+        }
+    ]
+    payload = snapshot_payload_with_wash_sale_chains(payload, chains)
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+
+    assert "repurchase 2026-03-04  qty 5" in pdf_text
+    assert "repurchase 2026-03-04  qty 100" not in pdf_text
+    assert "repurchase 2026-03-06" not in pdf_text
