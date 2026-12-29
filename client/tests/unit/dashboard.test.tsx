@@ -2793,7 +2793,9 @@ describe("DashboardPage", () => {
       expect(mockFetchAnalysisById).toHaveBeenCalledTimes(1);
       expect(mockFetchAnalysisById).toHaveBeenCalledWith("newer-run");
       expect(screen.getByText("Saved analysis")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+      });
       expect(mockAnalyzeMutate).not.toHaveBeenCalled();
       expect(checkoutCalls).toHaveLength(0);
       await act(async () => {
@@ -2859,7 +2861,9 @@ describe("DashboardPage", () => {
       expect(await screen.findByTestId("packet-checkout-other-tab")).toHaveTextContent(
         "Checkout opened in your other tab",
       );
-      expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+      });
       expect(mockFetchAnalysisById).toHaveBeenCalledWith("newer-run");
       expect(checkoutCalls).toHaveLength(0);
       await act(async () => {
@@ -3316,7 +3320,9 @@ describe("DashboardPage", () => {
       });
       expect(mockFetchAnalysisById).toHaveBeenCalledTimes(1);
       expect(mockFetchAnalysisById).toHaveBeenCalledWith("origin-run");
-      expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+      });
       expect(store.get(PACKET_RESUME_CHECKOUT_KEY)).toBeUndefined();
       expect(mockAnalyzeMutate).not.toHaveBeenCalled();
       expect(checkoutCalls).toHaveLength(0);
@@ -3632,7 +3638,9 @@ describe("DashboardPage", () => {
       });
       expect(screen.queryByTestId("packet-resume-reupload")).not.toBeInTheDocument();
       expect(screen.getByText("Saved analysis")).toBeInTheDocument();
-      expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+      });
       expect(screen.getByTestId("packet-checkout-other-tab")).toHaveTextContent(
         "Checkout opened in your other tab",
       );
@@ -3788,6 +3796,61 @@ describe("DashboardPage", () => {
       expect(screen.getByText(/Paid for this tax year/i)).toBeInTheDocument();
       expect(
         screen.getByText(/This result was restored from browser storage/i),
+      ).toBeInTheDocument();
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("hides Pay when a saved-history run is already paid for the year", async () => {
+    installSessionStore();
+    mockHistoryData = [
+      {
+        id: "analysis-test-1",
+        filename: "saved.csv",
+        uploaded_at: "2026-03-08T12:00:00Z",
+        positions_count: 2,
+        total_market_value: 1000,
+      },
+    ];
+    mockFetchAnalysisById.mockResolvedValue({
+      id: "analysis-test-1",
+      filename: "saved.csv",
+      result: { ...baseAnalysis, packet_unlocked: false },
+    });
+    const originalFetch = globalThis.fetch;
+    const calls: string[] = [];
+    globalThis.fetch = jest.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/api/year-close-packet/entitlement")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            paid: true,
+            tax_year: 2025,
+            session_id: "cs_test_saved_year",
+            analysis_id: "analysis-test-1",
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    }) as unknown as typeof fetch;
+
+    try {
+      render(<DashboardPage />, { wrapper: createWrapper() });
+      fireEvent.click(screen.getAllByRole("button", { name: /Saved runs/i })[0]);
+      fireEvent.click(await screen.findByText("saved.csv"));
+      await waitFor(() => {
+        expect(
+          calls.some((url) => url.includes("/api/year-close-packet/entitlement")),
+        ).toBe(true);
+      });
+      expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
+      expect(screen.getByText(/Paid for this tax year/i)).toBeInTheDocument();
+      expect(
+        screen.getByText(/This result was loaded from saved history/i),
       ).toBeInTheDocument();
     } finally {
       globalThis.fetch = originalFetch;

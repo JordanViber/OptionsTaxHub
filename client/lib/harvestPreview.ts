@@ -1,4 +1,4 @@
-import { harvestPromptBlocked } from "./harvestCheck";
+import { harvestListExcluded } from "./harvestCheck";
 import type { HarvestingSuggestion, Position, TaxLot } from "./types";
 
 export const PACKET_PANEL_ID = "year-close-packet";
@@ -27,6 +27,20 @@ export interface HarvestTeaserTotals {
 export function purchaseFillUnknownCopy(count: number): string {
   const noun = count === 1 ? "lot uses" : "lots use";
   return `${count} ${noun} your CSV purchase price, no live quote, loss unknown.`;
+}
+
+export function lotsWithLossesCopy(count: number): string {
+  return `${count} ${count === 1 ? "lot" : "lots"} with losses`;
+}
+
+export function lotsWithUnrealizedLossesCopy(count: number): string {
+  return `${count} ${count === 1 ? "lot" : "lots"} with unrealized losses`;
+}
+
+export function lockedPreviewLotLossCopy(count: number, lossUsd: string): string {
+  const noun = count === 1 ? "lot" : "lots";
+  const verb = count === 1 ? "shows" : "show";
+  return `${count} ${noun} ${verb} ${lossUsd} in unrealized losses. The $49 PDF adds sell instructions, replacements, wash chains, and harvest notes.`;
 }
 
 function isPurchaseFill(teaser: HarvestTeaser): boolean {
@@ -94,14 +108,14 @@ export function buildHarvestTeasers(
 ): HarvestTeaser[] {
   if (suggestions.length > 0) {
     return suggestions
-      .filter((suggestion) => !harvestPromptBlocked(suggestion.symbol))
+      .filter((suggestion) => !harvestListExcluded(suggestion.symbol))
       .map(teaserFromSuggestion)
       .sort((left, right) => right.estimatedLoss - left.estimatedLoss);
   }
 
   const teasers: HarvestTeaser[] = [];
   for (const position of positions) {
-    if (harvestPromptBlocked(position.symbol)) {
+    if (harvestListExcluded(position.symbol)) {
       continue;
     }
     const lots = losingLots(position);

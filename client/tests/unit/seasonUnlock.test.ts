@@ -1,9 +1,11 @@
 import {
-  SEASON_NOTHING_TO_REPORT,
   filingDetailOpen,
   keepStoredFilingDetail,
+  seasonNothingToReport,
   seasonPayGate,
   seasonUnlockEnabled,
+  seasonUnlockPayLabel,
+  seasonUnlockPriceCopy,
   seasonYearHintLine,
 } from "@/lib/seasonUnlock";
 import type { PortfolioAnalysis, RealizedSummary } from "@/lib/types";
@@ -100,9 +102,11 @@ describe("season unlock gate", () => {
     expect(gate?.hidePay).toBe(false);
     expect(gate?.disabled).toBe(true);
     expect(gate?.lines).toEqual([
-      SEASON_NOTHING_TO_REPORT,
+      seasonNothingToReport(2025),
       seasonYearHintLine(2025),
     ]);
+    expect(seasonUnlockPayLabel(2025)).toBe("Unlock 2025");
+    expect(seasonUnlockPriceCopy(2025)).toBe("$49 one-time, 2025 tax season");
   });
 
   it("points at the activity year when the profile is 2026 but nothing sold", () => {
@@ -117,7 +121,7 @@ describe("season unlock gate", () => {
       }),
     );
     expect(gate?.lines).toEqual([
-      SEASON_NOTHING_TO_REPORT,
+      seasonNothingToReport(2026),
       seasonYearHintLine(2024),
     ]);
   });
@@ -129,7 +133,7 @@ describe("season unlock gate", () => {
         summary: { ...analysis().summary, realized_summary: realized(2026, 0) },
       }),
     );
-    expect(gate?.lines).toEqual([SEASON_NOTHING_TO_REPORT]);
+    expect(gate?.lines).toEqual([seasonNothingToReport(2026)]);
   });
 
   it("keeps the packet gate for lots and chains while the flag is off", () => {

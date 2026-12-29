@@ -38,6 +38,7 @@ from year_close_packet import (
     PACKET_STORE,
     SETTLEMENT_DATE_FAQ,
     UNKNOWN_1099_YEAR_COPY,
+    WASH_ADJUSTED_NETS_COPY,
     _two_col_row,
     adopt_guest_packet,
     build_packet_payload,
@@ -55,7 +56,6 @@ from year_close_packet import (
     get_payload,
     packet_payload_rows_match_counts,
     remember_analysis,
-    code_w_plain_text,
     render_packet_pdf,
     reset_packet_store,
     upsert_payload,
@@ -166,17 +166,13 @@ def _pdf_text_normalized(pdf_bytes: bytes) -> str:
 
 
 def _expected_packet_pdf_pages(payload: dict) -> int:
-    """Match render_packet_pdf: cover + Harvest + compare + lot-match + code W."""
-    count = 1
-    if payload.get("harvest_opportunities"):
-        count += 1
-    if payload.get("same_year_compare"):
-        count += 1
-    if payload.get("lot_match_report"):
-        count += 1
-    if code_w_plain_text(payload):
-        count += 1
-    return count
+    """Match render_packet_pdf: flowing sections packed onto shared pages."""
+    from year_close_packet import (
+        _page_streams_from_text,
+        packet_document_plain_text,
+    )
+
+    return len(_page_streams_from_text(packet_document_plain_text(payload)))
 
 
 def _assert_three_identity(
@@ -2787,10 +2783,13 @@ def test_reused_same_year_checkout_survives_packet_store_restart(monkeypatch):
     assert "Matched (1)" in restored_pdf_text
     assert "Gap (1)" in restored_pdf_text
     assert "Unmatched (2)" in restored_pdf_text
-    assert "matched AMD" in restored_pdf_text
-    assert "matched_settlement_gap NVDA" in restored_pdf_text
-    assert "1099_only SPX" in restored_pdf_text
-    assert "csv_only META" in restored_pdf_text
+    assert "Matched AMD" in restored_pdf_text
+    assert "Settlement gap NVDA" in restored_pdf_text
+    assert "1099 only SPX" in restored_pdf_text
+    assert "Export only META" in restored_pdf_text
+    assert "matched_settlement_gap" not in restored_pdf_text
+    assert "1099_only" not in restored_pdf_text
+    assert "csv_only" not in restored_pdf_text
     assert "analysis-followup" not in PACKET_STORE
 
 
@@ -7958,7 +7957,7 @@ def test_mismatch_2026_sample_plus_2024_fixture_is_previous_year_supplement():
     assert payload.get("harvest_opportunities")
     text = packet_plain_text(payload)
     assert "previous-year supplement" in text
-    assert "included as a dedicated page" not in text
+    assert "included below" not in text
     pdf_bytes = render_packet_pdf(payload)
     pdf_text = _pdf_text(pdf_bytes)
     assert HARVEST_TITLE in pdf_text
@@ -7969,7 +7968,7 @@ def test_mismatch_2026_sample_plus_2024_fixture_is_previous_year_supplement():
 
 
 def test_harvest_opportunities_add_a_packet_pdf_page():
-    """render_packet_pdf appends Harvest when harvest_opportunities are present."""
+    """render_packet_pdf includes Harvest when harvest_opportunities are present."""
     bare = build_packet_payload(
         MISMATCH_2026_ANALYSIS, analysis_id="analysis-mismatch-no-harvest"
     )
@@ -7993,11 +7992,16 @@ def test_harvest_opportunities_add_a_packet_pdf_page():
     assert harvested.get("harvest_opportunities")
     bare_pdf = render_packet_pdf(bare)
     harvested_pdf = render_packet_pdf(harvested)
-    assert len(PdfReader(BytesIO(bare_pdf)).pages) == 1
-    assert len(PdfReader(BytesIO(harvested_pdf)).pages) == 2
     assert HARVEST_TITLE not in _pdf_text(bare_pdf)
     assert HARVEST_TITLE in _pdf_text(harvested_pdf)
     assert COMPARE_TITLE not in _pdf_text(harvested_pdf)
+    harvested_pages = PdfReader(BytesIO(harvested_pdf)).pages
+    harvest_page = next(
+        page.extract_text() or ""
+        for page in harvested_pages
+        if HARVEST_TITLE in (page.extract_text() or "")
+    )
+    assert len(harvest_page) > 200
 
 
 def test_same_year_packet_pdf_has_two_column_compare_page():
@@ -8123,7 +8127,7 @@ def test_unknown_1099_year_is_not_previous_year_mismatch_or_same_year_compare():
     assert "1099 tax year: unknown" in text
     assert "previous-year supplement" not in text
     assert "does not match this export" not in text
-    assert "included as a dedicated page" not in text
+    assert "included below" not in text
     pdf_bytes = render_packet_pdf(payload)
     pdf_text = _pdf_text(pdf_bytes)
     assert HARVEST_TITLE in pdf_text
@@ -8237,10 +8241,13 @@ def test_paid_pdf_has_matched_gap_unmatched_lot_sections():
     assert "Matched (1)" in pdf_text
     assert "Gap (1)" in pdf_text
     assert "Unmatched (2)" in pdf_text
-    assert "matched AMD" in pdf_text
-    assert "matched_settlement_gap NVDA" in pdf_text
-    assert "1099_only SPX" in pdf_text
-    assert "csv_only META" in pdf_text
+    assert "Matched AMD" in pdf_text
+    assert "Settlement gap NVDA" in pdf_text
+    assert "1099 only SPX" in pdf_text
+    assert "Export only META" in pdf_text
+    assert "matched_settlement_gap" not in pdf_text
+    assert "1099_only" not in pdf_text
+    assert "csv_only" not in pdf_text
     assert "not a filed Form 8949" in pdf_text
     assert "we do not parse settlement" not in pdf_text.lower()
 
@@ -8416,7 +8423,8 @@ def test_counts_only_client_payload_does_not_wipe_server_lot_rows():
     assert any(row["symbol"] == "SPX" for row in report["unmatched"])
     pdf_text = _pdf_text(render_packet_pdf(payload))
     assert "NVDA" in pdf_text
-    assert "1099_only SPX" in pdf_text
+    assert "1099 only SPX" in pdf_text
+    assert "1099_only" not in pdf_text
 
 
 def test_compact_client_payload_does_not_wipe_harvest_rows():
@@ -8891,8 +8899,10 @@ def test_paid_download_uses_server_lot_rows_not_redacted_client_json(monkeypatch
     assert response.status_code == 200, response.text
     assert response.headers["content-type"] == "application/pdf"
     pdf_text = _pdf_text(response.content)
-    assert "matched_settlement_gap NVDA" in pdf_text
-    assert "1099_only SPX" in pdf_text
+    assert "Settlement gap NVDA" in pdf_text
+    assert "1099 only SPX" in pdf_text
+    assert "matched_settlement_gap" not in pdf_text
+    assert "1099_only" not in pdf_text
     assert PACKET_STORE[analysis_id]["paid"] is True
 
 
@@ -11491,10 +11501,13 @@ def _assert_lot_pdf_matches_snapshot(pdf_bytes: bytes, payload: dict) -> None:
     assert f"Gap ({len(report['gap'])})" in pdf_text
     assert f"Unmatched ({len(report['unmatched'])})" in pdf_text
     assert "Matched (0)" not in pdf_text
-    assert "matched AMD" in pdf_text
-    assert "matched_settlement_gap NVDA" in pdf_text
-    assert "1099_only SPX" in pdf_text
-    assert "csv_only META" in pdf_text
+    assert "Matched AMD" in pdf_text
+    assert "Settlement gap NVDA" in pdf_text
+    assert "1099 only SPX" in pdf_text
+    assert "Export only META" in pdf_text
+    assert "matched_settlement_gap" not in pdf_text
+    assert "1099_only" not in pdf_text
+    assert "csv_only" not in pdf_text
     assert "Short-term proceeds" in pdf_text
     assert "Long-term proceeds" in pdf_text
     assert "Wash-sale disallowed" in pdf_text
@@ -13160,7 +13173,7 @@ def _amd_chain_payload():
 
 
 def test_packet_pdf_unchanged_when_snapshot_has_wash_sale_chains():
-    """Chains in the snapshot JSON must not change the packet PDF bytes."""
+    """Snapshot chains print in the paid PDF; cover text stays the same."""
     from year_close_packet import (
         WASH_SALE_CHAINS_REANALYZE_HINT,
         _public_packet_payload,
@@ -13174,7 +13187,13 @@ def test_packet_pdf_unchanged_when_snapshot_has_wash_sale_chains():
     with_chains = snapshot_payload_with_wash_sale_chains(payload, chains)
     assert "wash_sale_chains" not in payload
     assert with_chains["wash_sale_chains"] == chains
-    assert render_packet_pdf(payload) == render_packet_pdf(with_chains)
+    pdf_without = _pdf_text(render_packet_pdf(payload))
+    pdf_with = _pdf_text(render_packet_pdf(with_chains))
+    assert "Wash-sale chains" in pdf_without
+    assert "Wash-sale chains" in pdf_with
+    assert "You sold 10 AMD." in pdf_with
+    assert "You sold 10 AMD." not in pdf_without
+    assert WASH_SALE_CHAINS_REANALYZE_HINT in pdf_without
     assert packet_plain_text(payload) == packet_plain_text(with_chains)
     assert packet_payload_rows_match_counts(payload) is True
     assert packet_payload_rows_match_counts(with_chains) is True
@@ -13887,3 +13906,707 @@ def test_counts_only_memory_repair_skips_when_conflict_write_fails(monkeypatch):
     row = _FAKE_PACKET_SNAPSHOTS[(user, analysis_id)]
     assert row["paid_at"] is None
     assert row["packet_payload"] == counts_only
+
+
+_RAW_PDF_ENUMS = (
+    "matched_settlement_gap",
+    "1099_only",
+    "csv_only",
+    "not_on_1099",
+    "on_1099_only",
+    "not_compared",
+)
+
+
+def _assert_no_raw_pdf_enums(pdf_text: str) -> None:
+    for token in _RAW_PDF_ENUMS:
+        assert token not in pdf_text
+
+
+def _jor236_non_1099_analysis() -> dict:
+    return {
+        "analysis_id": "jor-236-paid-no-1099",
+        "tax_profile": {"tax_year": 2026, "filing_status": "single"},
+        "summary": {
+            "realized_summary": {
+                "tax_year": 2026,
+                "st_gains": 0.0,
+                "st_losses": -924.0,
+                "lt_gains": 0.0,
+                "lt_losses": 0.0,
+                "net_st": -924.0,
+                "net_lt": 0.0,
+                "total_net": -924.0,
+                "transactions_count": 3,
+            }
+        },
+        "wash_sale_flags": [
+            {
+                "symbol": "NVDA",
+                "sale_date": "2026-02-18",
+                "sale_quantity": 12,
+                "sale_loss": 384.0,
+                "repurchase_date": "2026-03-04",
+                "repurchase_quantity": 12,
+                "disallowed_loss": 384.0,
+                "explanation": "Wash sale on NVDA",
+            }
+        ],
+        "tax_lots": [
+            {
+                "symbol": "NVDA",
+                "quantity": 40,
+                "purchase_date": "2026-05-01",
+                "cost_basis_per_share": 465.0,
+                "total_cost_basis": 18600.0,
+                "unrealized_pnl": -1200.0,
+            },
+            {
+                "symbol": "SPY",
+                "quantity": 8,
+                "purchase_date": "2026-01-12",
+                "cost_basis_per_share": 510.0,
+                "total_cost_basis": 4080.0,
+                "unrealized_pnl": 80.0,
+            },
+        ],
+        "suggestions": [
+            {
+                "symbol": "NVDA",
+                "display_label": "NVIDIA Corp",
+                "quantity": 40,
+                "purchase_date": "2026-05-01",
+                "estimated_loss": 1200.0,
+                "tax_savings_estimate": 2843.72,
+                "is_long_term": False,
+                "lot_details": "Tax lot opened May 01, 2026 at $465.00/share",
+            }
+        ],
+    }
+
+
+def _jor236_sample_1099_analysis() -> dict:
+    analysis = {
+        **LOT_MATCH_ANALYSIS,
+        "analysis_id": "jor-236-sample-1099",
+        "tax_profile": {"tax_year": 2026, "filing_status": "single"},
+        "supplemental_1099": {
+            **(LOT_MATCH_ANALYSIS.get("supplemental_1099") or {}),
+            "tax_year": 2026,
+            "short_term_proceeds": 8315.0,
+            "long_term_proceeds": 0.0,
+            "short_term_wash_sale_disallowed": 924.0,
+            "long_term_wash_sale_disallowed": 0.0,
+            "short_term_net_gain": 2699.0,
+            "long_term_net_gain": 0.0,
+        },
+        "summary": {
+            "realized_summary": {
+                "tax_year": 2026,
+                "st_gains": 0.0,
+                "st_losses": -1044.0,
+                "lt_gains": 0.0,
+                "lt_losses": 0.0,
+                "net_st": -1044.0,
+                "net_lt": 0.0,
+                "total_net": -1044.0,
+                "transactions_count": 4,
+            }
+        },
+        "suggestions": [
+            {
+                "symbol": "NVDA",
+                "display_label": "NVIDIA Corp",
+                "quantity": 40,
+                "purchase_date": "2026-05-01",
+                "estimated_loss": 900.0,
+                "tax_savings_estimate": 2085.60,
+                "is_long_term": False,
+            }
+        ],
+    }
+    return analysis
+
+
+def _jor236_chains() -> list[dict]:
+    return [
+        {
+            "chain_id": "NVDA:2026-02-18:12:e0",
+            "symbol": "NVDA",
+            "reconcile_status": "not_on_1099",
+            "difference": None,
+            "plain_english": (
+                "You sold 12 NVDA at a loss and bought 12 back inside 30 days."
+            ),
+            "hops": [
+                {
+                    "sale_date": "2026-02-18",
+                    "sale_quantity": 12,
+                    "disallowed_loss": 384.0,
+                    "reconcile_status": "not_on_1099",
+                    "replacement_buys": [
+                        {
+                            "activity_date": "2026-03-04",
+                            "quantity": 12,
+                            "allocated_quantity": 12,
+                        }
+                    ],
+                }
+            ],
+        }
+    ]
+
+
+def test_jor236_paid_non_1099_pdf_has_summary_lots_and_wash_chains():
+    payload = build_packet_payload(
+        _jor236_non_1099_analysis(), analysis_id="jor-236-paid-no-1099"
+    )
+    payload = snapshot_payload_with_wash_sale_chains(payload, _jor236_chains())
+    pdf_bytes = render_packet_pdf(payload)
+    pdf_text = _pdf_text(pdf_bytes)
+    reader = PdfReader(BytesIO(pdf_bytes))
+
+    assert payload["form_1099_applied"] is False
+    assert "Summary totals" in pdf_text
+    assert "Short-term net (export):" in pdf_text
+    assert "Long-term net (export):" in pdf_text
+    assert "Wash-sale disallowed (export):" in pdf_text
+    assert "$384.00" in pdf_text
+    assert "$-540.00" in pdf_text
+    assert "Lot table" in pdf_text
+    assert "NVDA  qty 40" in pdf_text
+    assert "SPY  qty 8" in pdf_text
+    assert "Wash-sale chains" in pdf_text
+    assert "You sold 12 NVDA at a loss" in pdf_text
+    assert "repurchase 2026-03-04  qty 12" in pdf_text
+    assert "Not on your 1099" in pdf_text
+    assert "Harvest queue" in pdf_text
+    _assert_no_raw_pdf_enums(pdf_text)
+    assert len(pdf_text) > 1068
+    harvest_pages = [
+        page.extract_text() or ""
+        for page in reader.pages
+        if "Harvest queue" in (page.extract_text() or "")
+    ]
+    assert harvest_pages
+    assert all(len(text) > 200 for text in harvest_pages)
+
+
+def test_jor236_paid_sample_1099_pdf_has_summary_lots_chains_and_labels():
+    payload = build_packet_payload(
+        _jor236_sample_1099_analysis(), analysis_id="jor-236-sample-1099"
+    )
+    payload = snapshot_payload_with_wash_sale_chains(payload, _jor236_chains())
+    pdf_bytes = render_packet_pdf(payload)
+    pdf_text = _pdf_text(pdf_bytes)
+    reader = PdfReader(BytesIO(pdf_bytes))
+
+    assert payload["form_1099_applied"] is True
+    assert "Summary totals" in pdf_text
+    assert "Short-term proceeds" in pdf_text
+    assert "$8,315.00" in pdf_text
+    assert "Lot-matched 1099-B" in pdf_text
+    assert "Settlement gap NVDA" in pdf_text
+    assert "1099 only SPX" in pdf_text
+    assert "Export only META" in pdf_text
+    assert "Wash-sale chains" in pdf_text
+    assert "You sold 12 NVDA at a loss" in pdf_text
+    assert "repurchase 2026-03-04  qty 12" in pdf_text
+    _assert_no_raw_pdf_enums(pdf_text)
+
+    sparse_pages = []
+    for page in reader.pages:
+        text = page.extract_text() or ""
+        if "Harvest queue" in text or "Form 8949 code W" in text:
+            sparse_pages.append(text)
+    assert sparse_pages
+    assert all(len(text) > 200 for text in sparse_pages)
+
+
+def test_jor236_legacy_snapshot_asks_to_reanalyze_missing_lots_and_chains():
+    from year_close_packet import (
+        OPEN_LOTS_REANALYZE_HINT,
+        WASH_SALE_CHAINS_REANALYZE_HINT,
+        open_lots_plain_text,
+        wash_chain_plain_text,
+    )
+
+    payload = build_packet_payload(
+        _jor236_non_1099_analysis(), analysis_id="jor-236-legacy"
+    )
+    payload.pop("open_lots", None)
+    payload.pop("wash_sale_chains", None)
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+
+    assert OPEN_LOTS_REANALYZE_HINT in open_lots_plain_text(payload)
+    assert WASH_SALE_CHAINS_REANALYZE_HINT in wash_chain_plain_text(payload)
+    assert "None this run." not in open_lots_plain_text(payload)
+    assert "None this run." not in wash_chain_plain_text(payload)
+    assert OPEN_LOTS_REANALYZE_HINT in pdf_text
+    assert WASH_SALE_CHAINS_REANALYZE_HINT in pdf_text
+
+    empty = dict(payload)
+    empty["open_lots"] = []
+    empty["wash_sale_chains"] = []
+    assert "None this run." in open_lots_plain_text(empty)
+    assert "None this run." in wash_chain_plain_text(empty)
+
+
+def test_jor236_open_lot_table_keeps_option_identity_and_fill_pnl_unknown():
+    analysis = _jor236_non_1099_analysis()
+    analysis["tax_lots"] = [
+        {
+            "symbol": "NVDA",
+            "description": "NVDA 6/18/2026 Call $140.00",
+            "contract_label": "NVDA 6/18/2026 Call $140.00",
+            "asset_type": "option",
+            "is_short_position": False,
+            "price_kind": "fill",
+            "quantity": 1,
+            "purchase_date": "2026-04-02",
+            "cost_basis_per_share": 4.5,
+            "total_cost_basis": 450.0,
+            "unrealized_pnl": 0.0,
+        },
+        {
+            "symbol": "NVDA",
+            "description": "NVDA 6/18/2026 Put $120.00",
+            "contract_label": "NVDA 6/18/2026 Put $120.00",
+            "asset_type": "option",
+            "is_short_position": True,
+            "price_kind": "stated",
+            "quantity": 2,
+            "purchase_date": "2026-04-10",
+            "cost_basis_per_share": 3.2,
+            "total_cost_basis": 640.0,
+            "unrealized_pnl": -40.0,
+        },
+    ]
+    payload = build_packet_payload(analysis, analysis_id="jor-236-options")
+    payload = snapshot_payload_with_wash_sale_chains(payload, [])
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+
+    assert "NVDA 6/18/2026 Call $140.00  qty 1" in pdf_text
+    assert "short NVDA 6/18/2026 Put $120.00  qty 2" in pdf_text
+    assert "unrealized unknown" in pdf_text
+    assert "unrealized $0.00" not in pdf_text
+    assert "unrealized $-40.00" in pdf_text
+
+
+def test_jor236_compact_guest_claim_keeps_option_lot_identity():
+    analysis = _jor236_non_1099_analysis()
+    analysis_id = "jor-236-option-claim"
+    analysis["analysis_id"] = analysis_id
+    analysis["suggestions"] = [
+        {
+            **(analysis.get("suggestions") or [{}])[0],
+            "suggestion_id": "NVDA::tax_lot::2026-05-01::2026-05-01",
+        }
+    ]
+    analysis["tax_lots"] = [
+        {
+            "symbol": "NVDA",
+            "description": "NVDA 6/18/2026 Call $140.00",
+            "contract_label": "NVDA 6/18/2026 Call $140.00",
+            "asset_type": "option",
+            "is_short_position": True,
+            "price_kind": "fill",
+            "quantity": 1,
+            "purchase_date": "2026-04-02",
+            "cost_basis_per_share": 4.5,
+            "total_cost_basis": 450.0,
+            "unrealized_pnl": 0.0,
+            "wash_sale_disallowed": 0.0,
+        }
+    ]
+    remember_analysis(analysis_id, "", analysis)
+    claimed = claimable_guest_packet_payload(
+        analysis_id, "test-user-123", _compact_client_analysis(analysis)
+    )
+    assert claimed is not None
+    assert claimed["open_lots"][0]["contract_label"] == "NVDA 6/18/2026 Call $140.00"
+    assert claimed["open_lots"][0]["is_short_position"] is True
+
+
+def test_jor236_summary_totals_use_whole_export_when_1099_covers_one_account():
+    analysis = {
+        "analysis_id": "jor-236-partial-1099",
+        "tax_profile": {"tax_year": 2026},
+        "supplemental_1099": {
+            "tax_year": 2026,
+            "short_term_net_gain": -100.0,
+            "long_term_net_gain": 0.0,
+            "short_term_wash_sale_disallowed": 0.0,
+            "long_term_wash_sale_disallowed": 0.0,
+        },
+        "summary": {
+            "realized_summary": {
+                "net_st": -300.0,
+                "net_lt": 0.0,
+                "transactions_count": 2,
+            }
+        },
+        "account_reconciles": [
+            {
+                "kind": "taxable",
+                "key": "individual",
+                "account_name": "Individual",
+                "broker_wash": 0.0,
+                "broker_short_term": -100.0,
+                "broker_long_term": 0.0,
+                "broker_short_term_proceeds": 0.0,
+                "broker_long_term_proceeds": 0.0,
+                "broker_short_term_wash": 0.0,
+                "broker_long_term_wash": 0.0,
+                "export_short_term": -100.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+            {
+                "kind": "taxable",
+                "key": "other",
+                "account_name": "Other",
+                "broker_wash": None,
+                "export_short_term": -200.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+            {
+                "kind": "combined",
+                "note": "One taxable account has no 1099.",
+                "broker_wash": None,
+                "export_short_term": -300.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+        ],
+        "wash_sale_flags": [],
+        "tax_lots": [],
+    }
+    payload = build_packet_payload(analysis, analysis_id="jor-236-partial-1099")
+    payload = snapshot_payload_with_wash_sale_chains(payload, [])
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+
+    assert payload["coverage_note"]
+    assert payload["export_short_term_net"] == pytest.approx(-100.0)
+    assert payload["summary_export_short_term_net"] == pytest.approx(-300.0)
+    summary = pdf_text.split("Summary totals", 1)[1].split("1099 vs your export", 1)[0]
+    assert "Short-term net (export): $-300.00" in summary
+    assert "Realized 2 trades" in summary
+    assert "Short-term net (export): $-100.00" not in summary
+
+
+def test_jor236_wash_chain_pdf_prints_allocated_replacement_quantity():
+    payload = build_packet_payload(
+        _jor236_non_1099_analysis(), analysis_id="jor-236-allocated-qty"
+    )
+    chains = [
+        {
+            "chain_id": "NVDA:2026-02-18:5:e0",
+            "symbol": "NVDA",
+            "reconcile_status": "not_on_1099",
+            "plain_english": (
+                "You sold 5 NVDA at a loss and bought 5 back inside 30 days."
+            ),
+            "hops": [
+                {
+                    "sale_date": "2026-02-18",
+                    "sale_quantity": 5,
+                    "disallowed_loss": 160.0,
+                    "reconcile_status": "not_on_1099",
+                    "replacement_buys": [
+                        {
+                            "activity_date": "2026-03-04",
+                            "quantity": 100,
+                            "allocated_quantity": 5,
+                        },
+                        {
+                            "activity_date": "2026-03-06",
+                            "quantity": 20,
+                            "allocated_quantity": 0,
+                        },
+                    ],
+                }
+            ],
+        }
+    ]
+    payload = snapshot_payload_with_wash_sale_chains(payload, chains)
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+
+    assert "repurchase 2026-03-04  qty 5" in pdf_text
+    assert "repurchase 2026-03-04  qty 100" not in pdf_text
+    assert "repurchase 2026-03-06" not in pdf_text
+
+
+def _normalized_packet_text(payload: dict) -> str:
+    return " ".join(_pdf_text(render_packet_pdf(payload)).split())
+
+
+def test_jor238_wash_adjusted_nets_sentence_appears_once_for_each_1099_coverage():
+    no_1099 = snapshot_payload_with_wash_sale_chains(
+        build_packet_payload(
+            _jor236_non_1099_analysis(), analysis_id="jor-238-no-1099"
+        ),
+        [],
+    )
+    full_1099 = snapshot_payload_with_wash_sale_chains(
+        build_packet_payload(
+            _jor236_sample_1099_analysis(), analysis_id="jor-238-full-1099"
+        ),
+        [],
+    )
+    partial_analysis = {
+        "analysis_id": "jor-238-partial-1099",
+        "tax_profile": {"tax_year": 2026},
+        "supplemental_1099": {
+            "tax_year": 2026,
+            "short_term_net_gain": -100.0,
+            "long_term_net_gain": 0.0,
+            "short_term_wash_sale_disallowed": 0.0,
+            "long_term_wash_sale_disallowed": 0.0,
+        },
+        "summary": {
+            "realized_summary": {
+                "net_st": -300.0,
+                "net_lt": 0.0,
+                "transactions_count": 2,
+            }
+        },
+        "account_reconciles": [
+            {
+                "kind": "taxable",
+                "key": "individual",
+                "account_name": "Individual",
+                "broker_wash": 0.0,
+                "broker_short_term": -100.0,
+                "broker_long_term": 0.0,
+                "broker_short_term_proceeds": 0.0,
+                "broker_long_term_proceeds": 0.0,
+                "broker_short_term_wash": 0.0,
+                "broker_long_term_wash": 0.0,
+                "export_short_term": -100.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+            {
+                "kind": "taxable",
+                "key": "other",
+                "account_name": "Other",
+                "broker_wash": None,
+                "export_short_term": -200.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+            {
+                "kind": "combined",
+                "note": "One taxable account has no 1099.",
+                "broker_wash": None,
+                "export_short_term": -300.0,
+                "export_long_term": 0.0,
+                "export_wash": 0.0,
+            },
+        ],
+        "wash_sale_flags": [],
+        "tax_lots": [],
+    }
+    partial_1099 = snapshot_payload_with_wash_sale_chains(
+        build_packet_payload(partial_analysis, analysis_id="jor-238-partial-1099"),
+        [],
+    )
+
+    no_1099_text = _normalized_packet_text(no_1099)
+    full_1099_text = _normalized_packet_text(full_1099)
+    partial_1099_text = _normalized_packet_text(partial_1099)
+
+    assert no_1099["form_1099_applied"] is False
+    assert no_1099["same_year_compare"] is False
+    assert "Short-term net (export):" in no_1099_text
+    assert no_1099_text.count(WASH_ADJUSTED_NETS_COPY) == 1
+
+    assert full_1099["form_1099_applied"] is True
+    assert full_1099["same_year_compare"] is True
+    assert "Short-term net (export):" in full_1099_text
+    assert full_1099_text.count(WASH_ADJUSTED_NETS_COPY) == 1
+
+    assert partial_1099["coverage_note"]
+    assert "Short-term net (export):" in partial_1099_text
+    assert partial_1099_text.count(WASH_ADJUSTED_NETS_COPY) == 1
+
+
+def test_jor238_open_lot_table_prints_total_basis_for_stock_option_fractional_and_short():
+    analysis = _jor236_non_1099_analysis()
+    analysis["tax_lots"] = [
+        {
+            "symbol": "TSLA",
+            "asset_type": "stock",
+            "quantity": 4,
+            "purchase_date": "2026-04-08",
+            "cost_basis_per_share": 425.0,
+            "total_cost_basis": 1700.0,
+            "unrealized_pnl": -156.68,
+            "wash_sale_disallowed": 240.0,
+        },
+        {
+            "symbol": "SOFI",
+            "description": "SOFI 12/18/2026 Call $15.00",
+            "contract_label": "SOFI 12/18/2026 Call $15.00",
+            "asset_type": "option",
+            "is_short_position": False,
+            "price_kind": "fill",
+            "quantity": 1,
+            "purchase_date": "2026-08-10",
+            "cost_basis_per_share": 1.50,
+            "total_cost_basis": 150.0,
+            "unrealized_pnl": 0.0,
+        },
+        {
+            "symbol": "SOFI",
+            "asset_type": "stock",
+            "quantity": 0.5,
+            "purchase_date": "2026-08-05",
+            "cost_basis_per_share": 12.0,
+            "total_cost_basis": 6.0,
+            "unrealized_pnl": 0.58,
+        },
+        {
+            "symbol": "NVDA",
+            "description": "NVDA 6/18/2026 Put $120.00",
+            "contract_label": "NVDA 6/18/2026 Put $120.00",
+            "asset_type": "option",
+            "is_short_position": True,
+            "price_kind": "stated",
+            "quantity": 2,
+            "purchase_date": "2026-04-10",
+            "cost_basis_per_share": 3.2,
+            "total_cost_basis": 640.0,
+            "unrealized_pnl": -40.0,
+        },
+        {
+            "symbol": "AAPL",
+            "asset_type": "stock",
+            "is_short_position": True,
+            "quantity": 3,
+            "purchase_date": "2026-02-01",
+            "cost_basis_per_share": 180.0,
+            "total_cost_basis": 540.0,
+            "unrealized_pnl": 15.0,
+        },
+        {
+            "symbol": "MSFT",
+            "asset_type": "stock",
+            "quantity": 8,
+            "purchase_date": "2026-06-02",
+            "unrealized_pnl": 10.0,
+        },
+    ]
+    payload = build_packet_payload(analysis, analysis_id="jor-238-total-basis")
+    payload = snapshot_payload_with_wash_sale_chains(payload, [])
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+    lots_by_symbol = {
+        (row["symbol"], row.get("purchase_date")): row for row in payload["open_lots"]
+    }
+
+    assert lots_by_symbol[("TSLA", "2026-04-08")]["cost_basis_per_share"] == 425.0
+    assert lots_by_symbol[("SOFI", "2026-08-10")]["cost_basis_per_share"] == 1.50
+    assert "TSLA  qty 4  2026-04-08  total basis $1,700.00" in pdf_text
+    assert "wash $240.00" in pdf_text
+    assert "total basis $1,940.00" not in pdf_text
+    assert "SOFI 12/18/2026 Call $15.00  qty 1  2026-08-10  total basis $150.00" in pdf_text
+    assert "SOFI  qty 0.5  2026-08-05  total basis $6.00" in pdf_text
+    assert (
+        "short NVDA 6/18/2026 Put $120.00  qty 2  2026-04-10  total basis $640.00"
+        in pdf_text
+    )
+    assert "short AAPL  qty 3  2026-02-01  total basis $540.00" in pdf_text
+    assert "MSFT  qty 8  2026-06-02  total basis unknown" in pdf_text
+    assert "basis $425.00" not in pdf_text
+    assert "basis $1.50" not in pdf_text
+
+
+def test_jor238_positions_fallback_treats_avg_cost_as_per_share():
+    analysis = _jor236_non_1099_analysis()
+    analysis["tax_lots"] = []
+    analysis["positions"] = [
+        {
+            "symbol": "TSLA",
+            "asset_type": "stock",
+            "quantity": 4,
+            "earliest_purchase_date": "2026-04-08",
+            "avg_cost_basis": 425.0,
+            "total_cost_basis": 1700.0,
+            "unrealized_pnl": -156.68,
+        },
+        {
+            "symbol": "SOFI",
+            "display_label": "SOFI 12/18/2026 Call $15.00",
+            "contract_label": "SOFI 12/18/2026 Call $15.00",
+            "asset_type": "option",
+            "quantity": 1,
+            "earliest_purchase_date": "2026-08-10",
+            "avg_cost_basis": 1.50,
+            "total_cost_basis": 150.0,
+            "unrealized_pnl": 0.0,
+            "price_kind": "fill",
+        },
+        {
+            "symbol": "NVDA",
+            "display_label": "NVDA 6/18/2026 Put $120.00",
+            "contract_label": "NVDA 6/18/2026 Put $120.00",
+            "asset_type": "option",
+            "is_short_position": True,
+            "quantity": 2,
+            "earliest_purchase_date": "2026-04-10",
+            "avg_cost_basis": 3.2,
+            "total_cost_basis": 640.0,
+            "unrealized_pnl": -40.0,
+        },
+    ]
+    payload = build_packet_payload(analysis, analysis_id="jor-238-positions")
+    payload = snapshot_payload_with_wash_sale_chains(payload, [])
+    pdf_text = _pdf_text(render_packet_pdf(payload))
+
+    assert payload["open_lots"][0]["cost_basis_per_share"] == 425.0
+    assert payload["open_lots"][1]["cost_basis_per_share"] == 1.50
+    assert "TSLA  qty 4  2026-04-08  total basis $1,700.00" in pdf_text
+    assert "SOFI 12/18/2026 Call $15.00  qty 1  2026-08-10  total basis $150.00" in pdf_text
+    assert (
+        "short NVDA 6/18/2026 Put $120.00  qty 2  2026-04-10  total basis $640.00"
+        in pdf_text
+    )
+    assert "total basis $15,000.00" not in pdf_text
+
+
+def test_jor238_guest_claim_keeps_stored_per_share_basis():
+    analysis = _jor236_non_1099_analysis()
+    analysis_id = "jor-238-claim-basis"
+    analysis["analysis_id"] = analysis_id
+    analysis["suggestions"] = [
+        {
+            **(analysis.get("suggestions") or [{}])[0],
+            "suggestion_id": "NVDA::tax_lot::2026-05-01::2026-05-01",
+        }
+    ]
+    analysis["tax_lots"] = [
+        {
+            "symbol": "TSLA",
+            "asset_type": "stock",
+            "quantity": 4,
+            "purchase_date": "2026-04-08",
+            "cost_basis_per_share": 425.0,
+            "total_cost_basis": 1700.0,
+            "unrealized_pnl": -156.68,
+            "wash_sale_disallowed": 240.0,
+        }
+    ]
+    remember_analysis(analysis_id, "", analysis)
+    stored = get_payload(analysis_id)
+    claimed = claimable_guest_packet_payload(
+        analysis_id, "test-user-123", _compact_client_analysis(analysis)
+    )
+
+    assert stored is not None
+    assert stored["open_lots"][0]["cost_basis_per_share"] == 425.0
+    assert claimed is not None
+    assert claimed["open_lots"][0]["cost_basis_per_share"] == 425.0
+    pdf_text = _pdf_text(render_packet_pdf(claimed))
+    assert "total basis $1,700.00" in pdf_text

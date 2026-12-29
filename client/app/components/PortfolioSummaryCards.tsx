@@ -18,7 +18,11 @@ import {
   Receipt as RealizedIcon,
 } from "@mui/icons-material";
 import type { PortfolioSummary, PriceBasis, RealizedSummary } from "@/lib/types";
-import { purchaseFillUnknownCopy } from "@/lib/harvestPreview";
+import {
+  lotsWithLossesCopy,
+  lotsWithUnrealizedLossesCopy,
+  purchaseFillUnknownCopy,
+} from "@/lib/harvestPreview";
 import { pricedNumbersVisible } from "@/lib/priceBasis";
 import PriceAsOfNote from "./PriceAsOfNote";
 
@@ -234,11 +238,11 @@ export default function PortfolioSummaryCards({
     preview?.locked && (preview.openLossTotal ?? 0) > summary.total_harvestable_losses
       ? preview.openLossTotal
       : summary.total_harvestable_losses;
-  const harvestableSubtitle = `${
+  const harvestableSubtitle = lotsWithLossesCopy(
     preview?.locked
       ? preview.candidateCount || summary.lots_with_losses
-      : summary.lots_with_losses
-  } lots with losses`;
+      : summary.lots_with_losses,
+  );
 
   return (
     <Box sx={{ display: "grid", gap: 2 }}>
@@ -277,7 +281,7 @@ export default function PortfolioSummaryCards({
             {unknownOnly
               ? purchaseFillUnknownCopy(unknownLossCount)
               : showLossPreview
-                ? `${preview?.candidateCount ?? 0} lots with unrealized losses. Unlock the $49 plan for sell instructions and what to wait on.`
+                ? `${lotsWithUnrealizedLossesCopy(preview?.candidateCount ?? 0)}. Unlock the $49 plan for sell instructions and what to wait on.`
                 : showPrices
                   ? `Federal harvest still available from ${formatCurrency(
                       harvestableValue,

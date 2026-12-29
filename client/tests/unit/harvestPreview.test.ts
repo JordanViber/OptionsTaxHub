@@ -1,6 +1,9 @@
 import {
   buildHarvestTeasers,
   harvestTeaserTotals,
+  lockedPreviewLotLossCopy,
+  lotsWithLossesCopy,
+  lotsWithUnrealizedLossesCopy,
 } from "../../lib/harvestPreview";
 import type { HarvestingSuggestion, Position } from "../../lib/types";
 
@@ -96,6 +99,14 @@ describe("buildHarvestTeasers", () => {
     expect(fallback.map((row) => row.symbol)).toEqual(["NVDA"]);
   });
 
+  it("drops QQQ from the harvest list", () => {
+    const teasers = buildHarvestTeasers(
+      [{ ...suggestion, symbol: "QQQ", suggestion_id: "QQQ-1" }],
+      [{ ...losingPosition, symbol: "QQQ", display_label: "QQQ" }],
+    );
+    expect(teasers).toHaveLength(0);
+  });
+
   it("returns nothing for an all-gain book", () => {
     const teasers = buildHarvestTeasers([], [
       { ...losingPosition, unrealized_pnl: 200, tax_lots: [] },
@@ -156,5 +167,18 @@ describe("harvestTeaserTotals", () => {
     expect(totals.count).toBe(1);
     expect(totals.totalLoss).toBe(400);
     expect(totals.unknownLossCount).toBe(1);
+  });
+
+  it("pluralizes locked preview lot copy", () => {
+    expect(lotsWithLossesCopy(1)).toBe("1 lot with losses");
+    expect(lotsWithLossesCopy(3)).toBe("3 lots with losses");
+    expect(lotsWithUnrealizedLossesCopy(1)).toBe("1 lot with unrealized losses");
+    expect(lotsWithUnrealizedLossesCopy(2)).toBe("2 lots with unrealized losses");
+    expect(lockedPreviewLotLossCopy(1, "$400")).toBe(
+      "1 lot shows $400 in unrealized losses. The $49 PDF adds sell instructions, replacements, wash chains, and harvest notes.",
+    );
+    expect(lockedPreviewLotLossCopy(2, "$800")).toBe(
+      "2 lots show $800 in unrealized losses. The $49 PDF adds sell instructions, replacements, wash chains, and harvest notes.",
+    );
   });
 });

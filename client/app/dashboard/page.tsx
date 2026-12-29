@@ -91,7 +91,7 @@ import {
   isUnknown1099Year,
   redactUnpaidLotMatch,
 } from "@/lib/supplemental1099";
-import { harvestDetailOpen, harvestPromptBlocked } from "@/lib/harvestCheck";
+import { harvestDetailOpen, harvestListExcluded } from "@/lib/harvestCheck";
 import { filingDetailOpen, seasonUnlockEnabled } from "@/lib/seasonUnlock";
 import YearClosePacketPanel, {
   isYearClosePacketPaid,
@@ -104,6 +104,7 @@ import {
   buildHarvestTeasers,
   formatUsd,
   harvestTeaserTotals,
+  lockedPreviewLotLossCopy,
   purchaseFillUnknownCopy,
 } from "@/lib/harvestPreview";
 import { useAuth } from "@/app/context/auth";
@@ -611,11 +612,7 @@ function getRecommendedNextSteps(
     );
     const totals = harvestTeaserTotals(teasers);
     if (totals.count > 0) {
-      steps.push(
-        `${totals.count} lot${totals.count === 1 ? "" : "s"} show ${formatUsd(
-          totals.totalLoss,
-        )} in unrealized losses. The $49 PDF adds sell instructions, replacements, wash chains, and harvest notes.`,
-      );
+      steps.push(lockedPreviewLotLossCopy(totals.count, formatUsd(totals.totalLoss)));
     } else if (totals.unknownLossCount === 0) {
       steps.push(
         "This page shows the free compare. The $49 PDF adds harvest notes, wash chains, and lot-level 1099 reconciliation.",
@@ -627,7 +624,7 @@ function getRecommendedNextSteps(
     return steps;
   }
   const visibleSuggestions = analysis.suggestions.filter(
-    (suggestion) => !harvestPromptBlocked(suggestion.symbol),
+    (suggestion) => !harvestListExcluded(suggestion.symbol),
   );
   const lossSuggestions = visibleSuggestions.filter(
     (suggestion) => suggestion.action !== "REVIEW" && !suggestion.price_note,
@@ -691,6 +688,8 @@ function SuggestionsPanel({
   skippedSuggestionSymbols,
   lotsWithLosses,
   locked,
+  guest,
+  washSaleFlags,
   positions,
   priceBasis,
 }: Readonly<{
@@ -698,6 +697,8 @@ function SuggestionsPanel({
   skippedSuggestionSymbols: string[];
   lotsWithLosses: number;
   locked: boolean;
+  guest?: boolean;
+  washSaleFlags?: PortfolioAnalysis["wash_sale_flags"];
   positions: PortfolioAnalysis["positions"];
   priceBasis?: PortfolioAnalysis["price_basis"];
 }>) {
@@ -716,6 +717,8 @@ function SuggestionsPanel({
         suggestions={suggestions}
         lotsWithLosses={lotsWithLosses}
         locked={locked}
+        guest={guest === true}
+        washSaleFlags={washSaleFlags}
         positions={positions}
         priceBasis={priceBasis}
       />
@@ -993,11 +996,13 @@ function ResultsSection({
   const harvestTotals = harvestTeaserTotals(harvestTeasers);
   const realSuggestionCount = displayedAnalysis.suggestions.filter(
     (suggestion) =>
-      !harvestPromptBlocked(suggestion.symbol) &&
+      !harvestListExcluded(suggestion.symbol) &&
       suggestion.action !== "REVIEW" &&
       !suggestion.price_note,
   ).length;
-  const suggestionTabCount = packetUnlocked
+  const harvestUnlocked =
+    packetUnlocked || (seasonUnlockEnabled() && seasonUnlocked);
+  const suggestionTabCount = harvestUnlocked
     ? realSuggestionCount
     : harvestTotals.count;
   const washSaleChains = displayedAnalysis.wash_sale_chains ?? [];
@@ -1210,7 +1215,9 @@ function ResultsSection({
               lotsWithLosses={
                 displayedAnalysis.summary?.lots_with_losses ?? 0
               }
-              locked={!packetUnlocked}
+              locked={!harvestUnlocked}
+              guest={guest === true}
+              washSaleFlags={displayedAnalysis.wash_sale_flags}
               positions={displayedAnalysis.positions}
               priceBasis={displayedAnalysis.price_basis}
             />
@@ -2828,7 +2835,10 @@ export default function DashboardPage() {
     isSampleRun || packetPaid || Boolean(displayedAnalysis?.sample_run);
   const tradeBook = savedTradeBook(history);
   const recommendedNextSteps = displayedAnalysis
-    ? getRecommendedNextSteps(displayedAnalysis, packetUnlocked)
+    ? getRecommendedNextSteps(
+        displayedAnalysis,
+        packetUnlocked || (seasonUnlockEnabled() && seasonUnlocked),
+      )
     : [];
   const shouldPrompt1099Supplement = shouldRecommendSupplemental1099(
     displayedAnalysis,
@@ -3294,7 +3304,10 @@ export default function DashboardPage() {
                       }
                 }
                 guest={!user}
-                restoredRun={analysisSource === "restored-session"}
+                restoredRun={
+                  analysisSource === "restored-session" ||
+                  analysisSource === "saved-history"
+                }
                 freshUpload={analysisSource === "fresh-upload"}
                 onPaidChange={setPacketPaid}
                 onSampleRerunForCheckout={handleSampleRerunForCheckout}

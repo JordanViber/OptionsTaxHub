@@ -2723,7 +2723,7 @@ describe("YearClosePacketPanel", () => {
     ).toBe(true);
   });
 
-  it("holds Pay on a restored run when the paid year names a different analysis", async () => {
+  it("hides Pay on a restored run when the paid year names a different analysis", async () => {
     mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
       const target = String(url);
       if (target.includes("/api/year-close-packet/entitlement")) {
@@ -2734,8 +2734,9 @@ describe("YearClosePacketPanel", () => {
           ok: true,
           status: 200,
           json: async () => ({
-            checkout_url: "https://checkout.stripe.com/c/pay/cs_test_second",
-            session_id: "cs_test_second",
+            already_paid: true,
+            session_id: "cs_test_restored_year",
+            analysis_id: "analysis-1",
           }),
         };
       }
@@ -2745,11 +2746,37 @@ describe("YearClosePacketPanel", () => {
     render(<YearClosePacketPanel analysis={restoredAnalysis} restoredRun />);
 
     await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
     });
-    expect(screen.queryByText(/Paid for this tax year/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Paid for this tax year/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Download/i })).toBeEnabled();
     expect(checkoutPosts()).toHaveLength(1);
     expect(window.location.href).not.toContain("checkout.stripe.com");
+  });
+
+  it("holds Download on a restored unpaid run instead of offering a 403 click", async () => {
+    mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
+      if (String(url).includes("/api/year-close-packet/entitlement")) {
+        return unpaidEntitlement();
+      }
+      return checkoutOk();
+    });
+
+    render(<YearClosePacketPanel analysis={restoredAnalysis} restoredRun />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+    });
+    expect(screen.getByRole("button", { name: /Download/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Download/i }));
+    expect(
+      mockFetch.mock.calls.some((call) =>
+        String(call[0]).includes("/api/year-close-packet/download"),
+      ),
+    ).toBe(false);
+    expect(
+      screen.queryByText(/Pay \$49 to download the year-close packet/i),
+    ).not.toBeInTheDocument();
   });
 
   it("does not promote or check out a restored sample on an already-paid year", async () => {
@@ -3197,16 +3224,23 @@ describe("YearClosePacketPanel", () => {
       expect(screen.queryByTestId("season-pay-gate")).not.toBeInTheDocument();
     });
 
-    it("disables Unlock 2026 and names the hinted year when nothing sold in 2026", () => {
+    it("interpolates the run tax year on an unpaid non-2026 CTA", async () => {
+      mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
+        if (String(url).includes("/api/year-close-packet/entitlement")) {
+          return unpaidEntitlement();
+        }
+        return checkoutOk();
+      });
       render(<YearClosePacketPanel analysis={analysis} />);
-      const pay = screen.getByRole("button", { name: "Unlock 2026" });
+      const pay = screen.getByRole("button", { name: "Unlock 2025" });
       expect(pay).toBeDisabled();
       expect(screen.getByTestId("season-unlock-price")).toHaveTextContent(
-        "$49 one-time, 2026 tax season",
+        "$49 one-time, 2025 tax season",
       );
       const gate = screen.getByTestId("season-pay-gate");
-      expect(gate).toHaveTextContent("Nothing to report for 2026 yet.");
+      expect(gate).toHaveTextContent("Nothing to report for 2025 yet.");
       expect(gate).toHaveTextContent("This run points to 2025.");
+      expect(screen.queryByRole("button", { name: "Unlock 2026" })).not.toBeInTheDocument();
       fireEvent.click(pay);
       expect(checkoutPosts()).toHaveLength(0);
     });
@@ -3219,8 +3253,8 @@ describe("YearClosePacketPanel", () => {
         return checkoutOk();
       });
       render(<YearClosePacketPanel analysis={sales2026()} />);
-      const pay = screen.getByRole("button", { name: "Unlock 2026" });
-      expect(pay).toBeEnabled();
+      const pay = await screen.findByRole("button", { name: "Unlock 2026" });
+      await waitFor(() => expect(pay).toBeEnabled());
       expect(screen.getByTestId("season-unlock-price")).toHaveTextContent(
         "$49 one-time, 2026 tax season",
       );
@@ -3245,6 +3279,18 @@ describe("YearClosePacketPanel", () => {
               }),
           };
         }
+        if (String(url).includes("/api/year-close-packet/checkout")) {
+          return {
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.resolve({
+                already_paid: true,
+                session_id: "cs_test_year",
+                analysis_id: "new-run-2026",
+              }),
+          };
+        }
         return checkoutOk();
       });
       render(
@@ -3255,9 +3301,76 @@ describe("YearClosePacketPanel", () => {
       expect(await screen.findByTestId("season-unlocked")).toHaveTextContent(
         "Unlocked for this tax year. Re-uploads and new runs stay included.",
       );
-      expect(screen.queryByRole("button", { name: "Unlock 2026" })).not.toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.queryByRole("button", { name: "Unlock 2026" })).not.toBeInTheDocument();
+      });
       expect(screen.queryByRole("button", { name: "Pay $49" })).not.toBeInTheDocument();
-      expect(checkoutPosts()).toHaveLength(0);
+      expect(checkoutPosts()).toHaveLength(1);
+    });
+
+    it("resets seasonUnlocked when the viewer becomes a guest", async () => {
+      mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
+        if (String(url).includes("/api/year-close-packet/entitlement")) {
+          return {
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.resolve({
+                paid: true,
+                tax_year: 2026,
+                session_id: "cs_test_year",
+                analysis_id: "analysis-1",
+                season_unlocked: true,
+              }),
+          };
+        }
+        return checkoutOk();
+      });
+      const view = render(<YearClosePacketPanel analysis={sales2026()} />);
+      expect(await screen.findByTestId("season-unlocked")).toBeInTheDocument();
+
+      view.rerender(<YearClosePacketPanel analysis={sales2026()} guest />);
+      await waitFor(() => {
+        expect(screen.queryByTestId("season-unlocked")).not.toBeInTheDocument();
+      });
+    });
+
+    it("resets seasonUnlocked when tax_year changes", async () => {
+      mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
+        const target = String(url);
+        if (target.includes("/api/year-close-packet/entitlement")) {
+          const year = new URL(target, "https://optionstaxhub.invalid").searchParams.get(
+            "tax_year",
+          );
+          return {
+            ok: true,
+            status: 200,
+            json: () =>
+              Promise.resolve({
+                paid: year === "2026",
+                tax_year: Number(year),
+                session_id: year === "2026" ? "cs_test_year" : undefined,
+                analysis_id: "analysis-1",
+                season_unlocked: year === "2026",
+              }),
+          };
+        }
+        return checkoutOk();
+      });
+      const view = render(<YearClosePacketPanel analysis={sales2026()} />);
+      expect(await screen.findByTestId("season-unlocked")).toBeInTheDocument();
+
+      view.rerender(
+        <YearClosePacketPanel
+          analysis={{
+            ...sales2026(),
+            tax_profile: { ...sales2026().tax_profile, tax_year: 2025 },
+          }}
+        />,
+      );
+      await waitFor(() => {
+        expect(screen.queryByTestId("season-unlocked")).not.toBeInTheDocument();
+      });
     });
   });
 });

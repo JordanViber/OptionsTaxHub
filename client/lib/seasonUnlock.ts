@@ -2,6 +2,35 @@ import type { PortfolioAnalysis } from "@/lib/types";
 
 /** 2026 Season Unlock. Off unless NEXT_PUBLIC_SEASON_UNLOCK is 1, true, or yes. */
 export const SEASON_UNLOCK_YEAR = 2026;
+
+export function seasonRunTaxYear(analysis: PortfolioAnalysis): number {
+  const profileYear = analysis.tax_profile?.tax_year;
+  if (typeof profileYear === "number") {
+    return profileYear;
+  }
+  const realizedYear = analysis.summary?.realized_summary?.tax_year;
+  if (typeof realizedYear === "number") {
+    return realizedYear;
+  }
+  return SEASON_UNLOCK_YEAR;
+}
+
+export function seasonUnlockPayLabel(year: number): string {
+  return `Unlock ${year}`;
+}
+
+export function seasonUnlockPriceCopy(year: number): string {
+  return `$49 one-time, ${year} tax season`;
+}
+
+export function seasonNothingToReport(year: number): string {
+  return `Nothing to report for ${year} yet.`;
+}
+
+export function seasonLotTableLockedCopy(year: number): string {
+  return `Unlock ${year} for the full lot table — matched, gap, and unmatched lots.`;
+}
+
 export const SEASON_UNLOCK_PAY_LABEL = "Unlock 2026";
 export const SEASON_UNLOCK_PRICE_COPY = "$49 one-time, 2026 tax season";
 export const SEASON_NOTHING_TO_REPORT = "Nothing to report for 2026 yet.";
@@ -60,7 +89,8 @@ export function seasonPayGate(analysis: PortfolioAnalysis): SeasonPayGate | null
   if (realized2026SaleCount(analysis) > 0) {
     return { hidePay: false, disabled: false, lines: [] };
   }
-  const lines = [SEASON_NOTHING_TO_REPORT];
+  const year = seasonRunTaxYear(analysis);
+  const lines = [seasonNothingToReport(year)];
   const hint = seasonYearHint(analysis);
   if (hint != null) {
     lines.push(seasonYearHintLine(hint));
