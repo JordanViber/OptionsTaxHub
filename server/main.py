@@ -6458,12 +6458,13 @@ def _saved_analysis_result_for_packet(
     payload_id = str(payload.get("analysis_id") or "").strip()
     result_id = str(result.get("analysis_id") or "").strip()
     record_id = str(record.get("id") or "").strip()
-    if result_id and not _analysis_ids_match(result_id, analysis_id) and not (
-        record_id and _analysis_ids_match(record_id, analysis_id)
-    ):
-        return None
-    if payload_id and not _analysis_ids_match(payload_id, analysis_id) and not (
-        result_id and _analysis_ids_match(payload_id, result_id)
+    # get_analysis_by_id already resolved this owner row by id, embedded
+    # analysis_id, or alias. A canonical row returned for a legacy id is the
+    # same analysis. Keep the payload on that download or the resolved row.
+    if payload_id and not (
+        _analysis_ids_match(payload_id, analysis_id)
+        or (result_id and _analysis_ids_match(payload_id, result_id))
+        or (record_id and _analysis_ids_match(payload_id, record_id))
     ):
         return None
     years: list[int] = []

@@ -15163,3 +15163,35 @@ def test_jor246_unpaid_and_other_user_downloads_are_403_without_loading_analysis
     assert other.status_code == 403
     assert loads == []
     assert not other.content.startswith(b"%PDF")
+
+
+def test_jor246_alias_resolved_analysis_still_prints_whole_export_totals(monkeypatch):
+    legacy_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    canonical_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    analysis = _jor246_partial_1099_analysis(canonical_id)
+    payload = _legacy_packet_payload(analysis, legacy_id)
+    _seed_paid_packet_snapshot(legacy_id, payload)
+    loads = []
+
+    def fake_get_analysis(aid, uid, client=None):
+        loads.append((aid, uid))
+        return {
+            "id": canonical_id,
+            "user_id": uid,
+            "result": analysis,
+        }
+
+    monkeypatch.setattr(main, "get_analysis_by_id", fake_get_analysis)
+
+    response = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": legacy_id},
+    )
+
+    assert response.status_code == 200, response.text
+    pdf_text = _pdf_text(response.content)
+    summary = _summary_block(pdf_text)
+    assert "Short-term net (export): $-300.00" in summary
+    assert "Wash-sale disallowed (export): $30.00" in summary
+    assert PARTIAL_1099_ACCOUNTS_ONLY_LABEL not in pdf_text
+    assert loads == [(legacy_id, "test-user-123")]
