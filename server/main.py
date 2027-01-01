@@ -76,6 +76,8 @@ from year_close_packet import (
     snapshot_payload_with_wash_sale_chains,
     wash_sale_chains_from_snapshot_payload,
     _analysis_ids_match,
+    legacy_partial_1099_summary,
+    payload_with_recomputed_summary_totals,
     render_packet_pdf,
     resolve_packet_stripe_secret_key,
     session_grants_packet,
@@ -6428,7 +6430,81 @@ def _download_packet_pdf(
         session_id=session_id,
         metadata_year=metadata_year,
     )
+    payload = _payload_for_packet_render(
+        payload,
+        analysis_id,
+        user_id,
+        tax_year,
+    )
     return render_packet_pdf(payload)
+
+
+def _saved_analysis_result_for_packet(
+    analysis_id: str,
+    user_id: str,
+    tax_year: int,
+    payload: dict,
+) -> Optional[dict]:
+    """Owner-scoped saved analysis for a paid download. None if it does not match."""
+    record = get_analysis_by_id(analysis_id, user_id)
+    if not isinstance(record, dict):
+        return None
+    stored_owner = str(record.get("user_id") or "").strip()
+    if stored_owner and stored_owner != user_id:
+        return None
+    result = record.get("result")
+    if not isinstance(result, dict):
+        return None
+    payload_id = str(payload.get("analysis_id") or "").strip()
+    result_id = str(result.get("analysis_id") or "").strip()
+    record_id = str(record.get("id") or "").strip()
+    if result_id and not _analysis_ids_match(result_id, analysis_id) and not (
+        record_id and _analysis_ids_match(record_id, analysis_id)
+    ):
+        return None
+    if payload_id and not _analysis_ids_match(payload_id, analysis_id) and not (
+        result_id and _analysis_ids_match(payload_id, result_id)
+    ):
+        return None
+    years: list[int] = []
+    result_year = _packet_result_tax_year(result)
+    if result_year is not None:
+        years.append(result_year)
+    summary = result.get("summary")
+    realized = summary.get("realized_summary") if isinstance(summary, dict) else None
+    if isinstance(realized, dict):
+        realized_year = _strict_packet_tax_year(realized.get("tax_year"))
+        if realized_year is not None:
+            years.append(realized_year)
+    if not years or any(year != int(tax_year) for year in years):
+        return None
+    return result
+
+
+def _payload_for_packet_render(
+    payload: dict,
+    analysis_id: str,
+    user_id: str,
+    tax_year: Optional[int],
+) -> dict:
+    """Fill whole-export summary totals for a paid legacy partial-1099 packet.
+
+    Loads the owner's saved analysis only after download authorization. The
+    stored snapshot is left unchanged.
+    """
+    if tax_year is None or not legacy_partial_1099_summary(payload):
+        return payload
+    analysis = _saved_analysis_result_for_packet(
+        analysis_id,
+        user_id,
+        int(tax_year),
+        payload,
+    )
+    return payload_with_recomputed_summary_totals(
+        payload,
+        analysis,
+        tax_year=int(tax_year),
+    )
 
 
 @app.get("/api/year-close-packet/download")
