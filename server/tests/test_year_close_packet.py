@@ -550,6 +550,9 @@ def test_checkout_session_is_4900_cents_year_close_packet_not_tips(monkeypatch):
     )
     assert captured["api_key"] == "sk_test_packet_key"
     assert captured["idempotency_key"] == (
+        "year-close-packet:test-user-123:analysis-sample-1:2025:diy1"
+    )
+    assert captured["idempotency_key"] != (
         "year-close-packet:test-user-123:analysis-sample-1:2025"
     )
     packet_source = Path(main.__file__).read_text(encoding="utf-8")
@@ -675,7 +678,7 @@ def test_checkout_session_copy_for_2026_run_uses_run_year(monkeypatch):
         "https://options-tax-hub-client-staging.onrender.com/dashboard?packet_canceled=1"
     )
     assert captured["idempotency_key"] == (
-        "year-close-packet:test-user-123:analysis-sample-2026:2026"
+        "year-close-packet:test-user-123:analysis-sample-2026:2026:diy1"
     )
 
 
@@ -9094,13 +9097,13 @@ def test_checkout_encodes_packet_analysis_and_hashes_long_idempotency_keys(monke
     assert "packet_analysis=analysis%26id" in captured["success_url"]
     assert "packet_analysis=analysis&id" not in captured["success_url"]
     assert captured["idempotency_key"] == (
-        "year-close-packet:test-user-123:analysis&id:2025"
+        "year-close-packet:test-user-123:analysis&id:2025:diy1"
     )
     assert captured["api_key"] == "sk_test_packet_key"
     long_key = main._packet_checkout_idempotency_key("u" * 240, "a" * 80, 2025)
     assert len(long_key) <= 255
     assert long_key.startswith("year-close-packet:")
-    assert long_key != f"year-close-packet:{'u' * 240}:{'a' * 80}:2025"
+    assert long_key != f"year-close-packet:{'u' * 240}:{'a' * 80}:2025:diy1"
 
 
 def test_packet_helpers_do_not_assign_global_stripe_api_key():

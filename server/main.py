@@ -3613,13 +3613,21 @@ def _require_canonical_analysis_id(value) -> str:
     return canonical
 
 
+# Bump when Checkout line-item copy changes so Stripe does not reject a
+# reused key whose request parameters no longer match.
+PACKET_CHECKOUT_COPY_VERSION = "diy1"
+
+
 def _packet_checkout_idempotency_key(
     user_id: str,
     analysis_id: str,
     tax_year: int,
 ) -> str:
     """Stable Stripe idempotency key. Hashed when the raw key would exceed 255."""
-    raw = f"year-close-packet:{user_id}:{analysis_id}:{tax_year}"
+    raw = (
+        f"year-close-packet:{user_id}:{analysis_id}:{tax_year}:"
+        f"{PACKET_CHECKOUT_COPY_VERSION}"
+    )
     if len(raw) <= 255:
         return raw
     digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
