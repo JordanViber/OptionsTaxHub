@@ -142,9 +142,28 @@ describe("HarvestingSuggestions", () => {
     expect(screen.queryByText(/ready for your CPA/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/CPA-ready/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/CPA PDF/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/sell instructions/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/harvest instructions/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Harvest plan/i)).not.toBeInTheDocument();
+    expect(screen.getByText("Lot detail is in the $49 packet")).toBeInTheDocument();
     expect(
       screen.getByText(
-        /Pay \$49 for lot-level sell instructions, replacements, and the year-close PDF/,
+        /Pay \$49 for lot-level detail and wash-sale timing, and the year-close PDF/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("uses wash-sale timing copy on the locked harvest packet card with no losses", () => {
+    render(
+      <HarvestingSuggestions suggestions={[]} lotsWithLosses={0} locked />,
+    );
+
+    expect(screen.getByTestId("harvest-packet-preview")).toBeInTheDocument();
+    expect(screen.queryByText(/sell instructions/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/harvest instructions/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Pay \$49 to unlock lot-level detail, wash-sale timing, and the year-close PDF/,
       ),
     ).toBeInTheDocument();
   });
@@ -170,11 +189,11 @@ describe("HarvestingSuggestions", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText(/\bSell\b/)).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("button", { name: /Unlock harvest plan — \$49/ }),
+      screen.queryByRole("button", { name: /Unlock year-close packet — \$49/ }),
     ).not.toBeInTheDocument();
   });
 
-  it("shows Unlock harvest plan only when the season flag is on and the viewer is signed in", () => {
+  it("shows Unlock year-close packet only when the season flag is on and the viewer is signed in", () => {
     const previous = process.env.NEXT_PUBLIC_SEASON_UNLOCK;
     process.env.NEXT_PUBLIC_SEASON_UNLOCK = "1";
     try {
@@ -186,7 +205,7 @@ describe("HarvestingSuggestions", () => {
         />,
       );
       expect(
-        screen.getByRole("button", { name: /Unlock harvest plan — \$49/ }),
+        screen.getByRole("button", { name: /Unlock year-close packet — \$49/ }),
       ).toBeInTheDocument();
       signedIn.unmount();
 
@@ -199,7 +218,7 @@ describe("HarvestingSuggestions", () => {
         />,
       );
       expect(
-        screen.queryByRole("button", { name: /Unlock harvest plan — \$49/ }),
+        screen.queryByRole("button", { name: /Unlock year-close packet — \$49/ }),
       ).not.toBeInTheDocument();
     } finally {
       if (previous === undefined) {

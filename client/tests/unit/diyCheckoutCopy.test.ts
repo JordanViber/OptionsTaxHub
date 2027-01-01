@@ -2,6 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 
 const FORBIDDEN = ["ready for your CPA", "CPA-ready"];
+const PREVIEW_FORBIDDEN = [
+  "sell instructions",
+  "harvest instructions",
+  "Unlock harvest plan",
+  "Harvest plan is in the $49 packet",
+  "Harvest preview",
+];
 const SCAN_ROOTS = ["app", "lib"];
 const SCAN_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx"]);
 
@@ -35,6 +42,18 @@ describe("DIY checkout copy", () => {
         }
       }
     }
+    expect(hits).toEqual([]);
+  });
+
+  it("keeps removed sell and harvest preview phrases out of the locked preview", () => {
+    const previewPath = path.resolve(
+      __dirname,
+      "../../app/components/HarvestingSuggestions.tsx",
+    );
+    const text = fs.readFileSync(previewPath, "utf8").toLowerCase();
+    const hits = PREVIEW_FORBIDDEN.filter((phrase) =>
+      text.includes(phrase.toLowerCase()),
+    );
     expect(hits).toEqual([]);
   });
 });

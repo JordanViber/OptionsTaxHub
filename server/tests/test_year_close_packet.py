@@ -564,6 +564,13 @@ _FORBIDDEN_CHECKOUT_PHRASES = (
     "ready for your CPA",
     "CPA-ready",
 )
+_REMOVED_PREVIEW_PHRASES = (
+    "sell instructions",
+    "harvest instructions",
+    "Unlock harvest plan",
+    "Harvest plan is in the $49 packet",
+    "Harvest preview",
+)
 _CHECKOUT_COPY_BANNED = (
     "TXF",
     "TurboTax import",
@@ -710,6 +717,14 @@ def test_cpa_ready_phrases_are_absent_from_checkout_app_and_pdf_strings():
     for phrase in _FORBIDDEN_CHECKOUT_PHRASES:
         assert phrase.lower() not in pdf_text
         assert phrase.lower() not in plain
+        assert phrase.lower() not in packet_checkout_name(2026).lower()
+        assert phrase.lower() not in packet_checkout_description(2026).lower()
+        assert phrase.lower() not in PACKET_CHECKOUT_SUBMIT_MESSAGE.lower()
+    preview_source = (
+        repo_root / "client" / "app" / "components" / "HarvestingSuggestions.tsx"
+    ).read_text(encoding="utf-8").lower()
+    for phrase in _REMOVED_PREVIEW_PHRASES:
+        assert phrase.lower() not in preview_source
         assert phrase.lower() not in packet_checkout_name(2026).lower()
         assert phrase.lower() not in packet_checkout_description(2026).lower()
         assert phrase.lower() not in PACKET_CHECKOUT_SUBMIT_MESSAGE.lower()
