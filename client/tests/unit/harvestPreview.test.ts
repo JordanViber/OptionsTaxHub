@@ -175,10 +175,10 @@ describe("harvestTeaserTotals", () => {
     expect(lotsWithUnrealizedLossesCopy(1)).toBe("1 lot with unrealized losses");
     expect(lotsWithUnrealizedLossesCopy(2)).toBe("2 lots with unrealized losses");
     expect(lockedPreviewLotLossCopy(1, "$400")).toBe(
-      "1 lot shows $400 in unrealized losses. The $49 PDF adds lot-level detail, wash-sale chains, and 1099-B reconciliation.",
+      "1 lot shows $400 in unrealized losses. The $49 PDF adds lot-level detail, wash chains, and 1099-B reconciliation.",
     );
     expect(lockedPreviewLotLossCopy(2, "$800")).toBe(
-      "2 lots show $800 in unrealized losses. The $49 PDF adds lot-level detail, wash-sale chains, and 1099-B reconciliation.",
+      "2 lots show $800 in unrealized losses. The $49 PDF adds lot-level detail, wash chains, and 1099-B reconciliation.",
     );
   });
 });

@@ -148,7 +148,7 @@ describe("PortfolioSummaryCards", () => {
 
     expect(
       screen.getByText(
-        /1 lot with unrealized losses\. Unlock the \$49 plan for lot-level detail and wash-sale timing\./,
+        /1 lot with unrealized losses\. Unlock the \$49 year-close packet for lot-level detail and wash-sale timing\./,
       ),
     ).toBeInTheDocument();
     expect(screen.getByTestId("summary-unknown-loss-count")).toHaveTextContent(

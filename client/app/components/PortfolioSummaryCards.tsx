@@ -281,7 +281,7 @@ export default function PortfolioSummaryCards({
             {unknownOnly
               ? purchaseFillUnknownCopy(unknownLossCount)
               : showLossPreview
-                ? `${lotsWithUnrealizedLossesCopy(preview?.candidateCount ?? 0)}. Unlock the $49 plan for lot-level detail and wash-sale timing.`
+                ? `${lotsWithUnrealizedLossesCopy(preview?.candidateCount ?? 0)}. Unlock the $49 year-close packet for lot-level detail and wash-sale timing.`
                 : showPrices
                   ? `Federal harvest still available from ${formatCurrency(
                       harvestableValue,

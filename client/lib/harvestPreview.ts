@@ -40,7 +40,7 @@ export function lotsWithUnrealizedLossesCopy(count: number): string {
 export function lockedPreviewLotLossCopy(count: number, lossUsd: string): string {
   const noun = count === 1 ? "lot" : "lots";
   const verb = count === 1 ? "shows" : "show";
-  return `${count} ${noun} ${verb} ${lossUsd} in unrealized losses. The $49 PDF adds lot-level detail, wash-sale chains, and 1099-B reconciliation.`;
+  return `${count} ${noun} ${verb} ${lossUsd} in unrealized losses. The $49 PDF adds lot-level detail, wash chains, and 1099-B reconciliation.`;
 }
 
 function isPurchaseFill(teaser: HarvestTeaser): boolean {
