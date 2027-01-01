@@ -89,6 +89,7 @@ LOT_MATCH_INTRO = (
 OPEN_LOTS_TITLE = "Lot table"
 WASH_CHAINS_TITLE = "Wash-sale chains"
 SUMMARY_TOTALS_TITLE = "Summary totals"
+PARTIAL_1099_ACCOUNTS_ONLY_LABEL = "1099 accounts only"
 LOT_STATUS_LABELS = {
     "matched": "Matched",
     "matched_settlement_gap": "Settlement gap",
@@ -392,6 +393,83 @@ def export_realized_totals(analysis: dict[str, Any]) -> dict[str, float]:
         "long_term_net": export_net_matching_1099(realized.get("net_lt"), lt_wash),
         "wash_sale_disallowed": wash,
     }
+
+
+def packet_summary_export_totals_present(payload: dict[str, Any]) -> bool:
+    return (
+        payload.get("summary_export_short_term_net") is not None
+        and payload.get("summary_export_long_term_net") is not None
+        and payload.get("summary_export_wash_sale_disallowed") is not None
+    )
+
+
+def legacy_partial_1099_summary(payload: dict[str, Any]) -> bool:
+    """True when a stored packet lacks whole-export summary fields and only
+    1099-covered accounts were stored in the export_* totals.
+    """
+    if packet_summary_export_totals_present(payload):
+        return False
+    return bool(
+        payload.get("coverage_note")
+        and payload.get("form_1099_applied")
+        and payload.get("same_year_compare")
+    )
+
+
+def _combined_account_export_totals(
+    analysis: dict[str, Any],
+) -> dict[str, float] | None:
+    combined = next(
+        (row for row in _account_rows(analysis) if row.get("kind") == "combined"),
+        None,
+    )
+    if combined is None:
+        return None
+    if (
+        combined.get("export_short_term") is None
+        or combined.get("export_long_term") is None
+        or combined.get("export_wash") is None
+    ):
+        return None
+    return {
+        "short_term_net": _as_float(combined.get("export_short_term")),
+        "long_term_net": _as_float(combined.get("export_long_term")),
+        "wash_sale_disallowed": _as_float(combined.get("export_wash")),
+    }
+
+
+def whole_export_totals_from_analysis(
+    analysis: dict[str, Any],
+    *,
+    tax_year: int | None = None,
+) -> dict[str, float] | None:
+    """Whole-export totals from a saved analysis. Same calculation as new packets."""
+    realized = _realized_summary(analysis)
+    realized_year = _as_int((realized or {}).get("tax_year"))
+    if _has_realized_nets(realized) and (
+        tax_year is None or realized_year is None or realized_year == tax_year
+    ):
+        return export_realized_totals(analysis)
+    return _combined_account_export_totals(analysis)
+
+
+def payload_with_recomputed_summary_totals(
+    payload: dict[str, Any],
+    analysis: dict[str, Any] | None,
+    *,
+    tax_year: int | None = None,
+) -> dict[str, Any]:
+    """Render copy with whole-export summary totals. Does not mutate payload."""
+    if not legacy_partial_1099_summary(payload) or not isinstance(analysis, dict):
+        return payload
+    totals = whole_export_totals_from_analysis(analysis, tax_year=tax_year)
+    if totals is None:
+        return payload
+    rendered = dict(payload)
+    rendered["summary_export_short_term_net"] = totals["short_term_net"]
+    rendered["summary_export_long_term_net"] = totals["long_term_net"]
+    rendered["summary_export_wash_sale_disallowed"] = totals["wash_sale_disallowed"]
+    return rendered
 
 
 def csv_wash_sale_lots(analysis: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1197,7 +1275,12 @@ def packet_plain_text(payload: dict[str, Any]) -> str:
         summary_lt = payload.get("export_long_term_net")
     if summary_wash is None:
         summary_wash = payload.get("export_wash_sale_disallowed")
-    lines.append(SUMMARY_TOTALS_TITLE)
+    summary_title = SUMMARY_TOTALS_TITLE
+    if legacy_partial_1099_summary(payload):
+        summary_title = (
+            f"{SUMMARY_TOTALS_TITLE} ({PARTIAL_1099_ACCOUNTS_ONLY_LABEL})"
+        )
+    lines.append(summary_title)
     lines.append(f"Short-term net (export): {_money(summary_st or 0)}")
     lines.append(f"Long-term net (export): {_money(summary_lt or 0)}")
     lines.append(

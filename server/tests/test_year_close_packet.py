@@ -38,6 +38,7 @@ from year_close_packet import (
     PACKET_DISCLAIMER,
     PACKET_METADATA_PRODUCT,
     PACKET_STORE,
+    PARTIAL_1099_ACCOUNTS_ONLY_LABEL,
     SETTLEMENT_DATE_FAQ,
     UNKNOWN_1099_YEAR_COPY,
     WASH_ADJUSTED_NETS_COPY,
@@ -14805,3 +14806,392 @@ def test_jor238_guest_claim_keeps_stored_per_share_basis():
     assert claimed["open_lots"][0]["cost_basis_per_share"] == 425.0
     pdf_text = _pdf_text(render_packet_pdf(claimed))
     assert "total basis $1,700.00" in pdf_text
+
+
+_SUMMARY_EXPORT_KEYS = (
+    "summary_export_short_term_net",
+    "summary_export_long_term_net",
+    "summary_export_wash_sale_disallowed",
+)
+
+
+def _jor246_partial_1099_analysis(analysis_id: str) -> dict:
+    return {
+        "analysis_id": analysis_id,
+        "tax_profile": {"tax_year": 2026, "filing_status": "single"},
+        "supplemental_1099": {
+            "tax_year": 2026,
+            "short_term_net_gain": -100.0,
+            "long_term_net_gain": 0.0,
+            "short_term_wash_sale_disallowed": 10.0,
+            "long_term_wash_sale_disallowed": 0.0,
+        },
+        "summary": {
+            "realized_summary": {
+                "tax_year": 2026,
+                "net_st": -330.0,
+                "net_lt": 0.0,
+                "transactions_count": 3,
+            }
+        },
+        "account_reconciles": [
+            {
+                "kind": "taxable",
+                "key": "individual",
+                "account_name": "Individual",
+                "broker_wash": 10.0,
+                "broker_short_term": -100.0,
+                "broker_long_term": 0.0,
+                "broker_short_term_proceeds": 0.0,
+                "broker_long_term_proceeds": 0.0,
+                "broker_short_term_wash": 10.0,
+                "broker_long_term_wash": 0.0,
+                "export_short_term": -100.0,
+                "export_long_term": 0.0,
+                "export_wash": 10.0,
+            },
+            {
+                "kind": "taxable",
+                "key": "other",
+                "account_name": "Other",
+                "broker_wash": None,
+                "export_short_term": -200.0,
+                "export_long_term": 0.0,
+                "export_wash": 20.0,
+            },
+            {
+                "kind": "combined",
+                "note": "One taxable account has no 1099.",
+                "broker_wash": None,
+                "export_short_term": -300.0,
+                "export_long_term": 0.0,
+                "export_wash": 30.0,
+            },
+        ],
+        "wash_sale_flags": [
+            {
+                "symbol": "NVDA",
+                "sale_date": "2026-02-18",
+                "purchase_date": "2026-01-10",
+                "repurchase_date": "2026-03-04",
+                "disallowed_loss": 30.0,
+            }
+        ],
+        "tax_lots": [],
+    }
+
+
+def _legacy_packet_payload(analysis: dict, analysis_id: str) -> dict:
+    payload = build_packet_payload(analysis, analysis_id=analysis_id)
+    for key in _SUMMARY_EXPORT_KEYS:
+        payload.pop(key, None)
+    return payload
+
+
+def _seed_paid_packet_snapshot(
+    analysis_id: str,
+    payload: dict,
+    *,
+    tax_year: int = 2026,
+    user_id: str = "test-user-123",
+) -> None:
+    _FAKE_PACKET_SNAPSHOTS[(user_id, analysis_id)] = {
+        "analysis_id": analysis_id,
+        "user_id": user_id,
+        "tax_year": tax_year,
+        "packet_payload": payload,
+        "packet_session_id": "cs_test_jor246",
+        "paid_at": "now",
+    }
+
+
+def _saved_analysis_record(analysis: dict, user_id: str = "test-user-123") -> dict:
+    return {
+        "id": analysis["analysis_id"],
+        "user_id": user_id,
+        "result": analysis,
+    }
+
+
+def _summary_block(pdf_text: str) -> str:
+    return pdf_text.split("Summary totals", 1)[1].split("1099 vs your export", 1)[0]
+
+
+def test_jor246_legacy_partial_1099_paid_download_uses_realized_summary_totals(
+    monkeypatch,
+):
+    analysis_id = "jor-246-realized-summary"
+    analysis = _jor246_partial_1099_analysis(analysis_id)
+    payload = _legacy_packet_payload(analysis, analysis_id)
+    _seed_paid_packet_snapshot(analysis_id, payload)
+    loads = []
+
+    def fake_get_analysis(aid, uid, client=None):
+        loads.append((aid, uid))
+        return _saved_analysis_record(analysis, uid)
+
+    monkeypatch.setattr(main, "get_analysis_by_id", fake_get_analysis)
+
+    assert payload["export_short_term_net"] == pytest.approx(-100.0)
+    assert payload["export_wash_sale_disallowed"] == pytest.approx(10.0)
+    assert "summary_export_short_term_net" not in payload
+
+    response = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": analysis_id},
+    )
+
+    assert response.status_code == 200, response.text
+    pdf_text = _pdf_text(response.content)
+    summary = _summary_block(pdf_text)
+    assert "Short-term net (export): $-300.00" in summary
+    assert "Wash-sale disallowed (export): $30.00" in summary
+    assert "Short-term net (export): $-100.00" not in summary
+    assert PARTIAL_1099_ACCOUNTS_ONLY_LABEL not in pdf_text
+    compare = pdf_text.split("1099 vs your export", 1)[1]
+    assert "$-100.00" in compare
+    stored = _FAKE_PACKET_SNAPSHOTS[("test-user-123", analysis_id)]["packet_payload"]
+    assert "summary_export_short_term_net" not in stored
+    assert stored["export_short_term_net"] == pytest.approx(-100.0)
+    assert loads == [(analysis_id, "test-user-123")]
+
+
+def test_jor246_legacy_partial_1099_paid_download_uses_combined_account_reconcile(
+    monkeypatch,
+):
+    analysis_id = "jor-246-combined-reconcile"
+    analysis = _jor246_partial_1099_analysis(analysis_id)
+    analysis["summary"] = {"realized_summary": {"tax_year": 2026}}
+    payload = _legacy_packet_payload(analysis, analysis_id)
+    _seed_paid_packet_snapshot(analysis_id, payload)
+    monkeypatch.setattr(
+        main,
+        "get_analysis_by_id",
+        lambda aid, uid, client=None: _saved_analysis_record(analysis, uid),
+    )
+
+    response = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": analysis_id},
+    )
+
+    assert response.status_code == 200, response.text
+    pdf_text = _pdf_text(response.content)
+    summary = _summary_block(pdf_text)
+    assert "Short-term net (export): $-300.00" in summary
+    assert "Wash-sale disallowed (export): $30.00" in summary
+    assert "Short-term net (export): $-100.00" not in summary
+    assert PARTIAL_1099_ACCOUNTS_ONLY_LABEL not in pdf_text
+    stored = _FAKE_PACKET_SNAPSHOTS[("test-user-123", analysis_id)]["packet_payload"]
+    assert "summary_export_short_term_net" not in stored
+
+
+def test_jor246_legacy_partial_1099_fallback_labels_1099_accounts_only(monkeypatch):
+    analysis_id = "jor-246-missing-analysis"
+    analysis = _jor246_partial_1099_analysis(analysis_id)
+    payload = _legacy_packet_payload(analysis, analysis_id)
+    _seed_paid_packet_snapshot(analysis_id, payload)
+    monkeypatch.setattr(main, "get_analysis_by_id", lambda *_args, **_kwargs: None)
+
+    response = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": analysis_id},
+    )
+
+    assert response.status_code == 200, response.text
+    pdf_text = _pdf_text(response.content)
+    summary = _summary_block(pdf_text)
+    assert PARTIAL_1099_ACCOUNTS_ONLY_LABEL in pdf_text
+    assert "Short-term net (export): $-100.00" in summary
+    assert "Wash-sale disallowed (export): $10.00" in summary
+    assert "Short-term net (export): $-300.00" not in summary
+
+
+def test_jor246_legacy_no_1099_and_fully_covered_packets_are_not_labeled(monkeypatch):
+    no_1099_id = "jor-246-legacy-no-1099"
+    no_1099_analysis = _jor236_non_1099_analysis()
+    no_1099_analysis["analysis_id"] = no_1099_id
+    no_1099_payload = _legacy_packet_payload(no_1099_analysis, no_1099_id)
+    _seed_paid_packet_snapshot(no_1099_id, no_1099_payload)
+
+    full_id = "jor-246-legacy-full-1099"
+    full_analysis = {
+        **_jor246_partial_1099_analysis(full_id),
+        "account_reconciles": [
+            {
+                "kind": "taxable",
+                "key": "individual",
+                "account_name": "Individual",
+                "broker_wash": 10.0,
+                "broker_short_term": -100.0,
+                "broker_long_term": 0.0,
+                "broker_short_term_proceeds": 0.0,
+                "broker_long_term_proceeds": 0.0,
+                "broker_short_term_wash": 10.0,
+                "broker_long_term_wash": 0.0,
+                "export_short_term": -100.0,
+                "export_long_term": 0.0,
+                "export_wash": 10.0,
+            },
+            {
+                "kind": "taxable",
+                "key": "other",
+                "account_name": "Other",
+                "broker_wash": 20.0,
+                "broker_short_term": -200.0,
+                "broker_long_term": 0.0,
+                "broker_short_term_proceeds": 0.0,
+                "broker_long_term_proceeds": 0.0,
+                "broker_short_term_wash": 20.0,
+                "broker_long_term_wash": 0.0,
+                "export_short_term": -200.0,
+                "export_long_term": 0.0,
+                "export_wash": 20.0,
+            },
+            {
+                "kind": "combined",
+                "note": "",
+                "broker_wash": 30.0,
+                "export_short_term": -300.0,
+                "export_long_term": 0.0,
+                "export_wash": 30.0,
+            },
+        ],
+    }
+    full_payload = _legacy_packet_payload(full_analysis, full_id)
+    _seed_paid_packet_snapshot(full_id, full_payload)
+    loads = []
+    monkeypatch.setattr(
+        main,
+        "get_analysis_by_id",
+        lambda *args, **_kwargs: loads.append(args) or None,
+    )
+
+    assert no_1099_payload["form_1099_applied"] is False
+    assert not no_1099_payload.get("coverage_note")
+    assert full_payload["form_1099_applied"] is True
+    assert full_payload["same_year_compare"] is True
+    assert not full_payload.get("coverage_note")
+
+    no_1099 = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": no_1099_id},
+    )
+    full = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": full_id},
+    )
+
+    assert no_1099.status_code == 200, no_1099.text
+    assert full.status_code == 200, full.text
+    no_1099_text = _pdf_text(no_1099.content)
+    full_text = _pdf_text(full.content)
+    assert PARTIAL_1099_ACCOUNTS_ONLY_LABEL not in no_1099_text
+    assert PARTIAL_1099_ACCOUNTS_ONLY_LABEL not in full_text
+    assert "Summary totals" in no_1099_text
+    assert "Summary totals" in full_text
+    assert loads == []
+
+
+def test_jor246_new_shape_packet_totals_stay_unchanged(monkeypatch):
+    analysis_id = "jor-246-new-shape"
+    analysis = _jor246_partial_1099_analysis(analysis_id)
+    payload = build_packet_payload(analysis, analysis_id=analysis_id)
+    _seed_paid_packet_snapshot(analysis_id, payload)
+    loads = []
+    monkeypatch.setattr(
+        main,
+        "get_analysis_by_id",
+        lambda *args, **_kwargs: loads.append(args) or None,
+    )
+
+    assert payload["summary_export_short_term_net"] == pytest.approx(-300.0)
+    direct = _pdf_text(render_packet_pdf(payload))
+    response = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": analysis_id},
+    )
+
+    assert response.status_code == 200, response.text
+    downloaded = _pdf_text(response.content)
+    for text in (direct, downloaded):
+        summary = _summary_block(text)
+        assert "Short-term net (export): $-300.00" in summary
+        assert "Wash-sale disallowed (export): $30.00" in summary
+        assert PARTIAL_1099_ACCOUNTS_ONLY_LABEL not in text
+    assert loads == []
+
+
+def test_jor246_unpaid_and_other_user_downloads_are_403_without_loading_analysis(
+    monkeypatch,
+):
+    analysis_id = "jor-246-gated-load"
+    analysis = _jor246_partial_1099_analysis(analysis_id)
+    payload = _legacy_packet_payload(analysis, analysis_id)
+    _FAKE_PACKET_SNAPSHOTS[("test-user-123", analysis_id)] = {
+        "analysis_id": analysis_id,
+        "user_id": "test-user-123",
+        "tax_year": 2026,
+        "packet_payload": payload,
+        "packet_session_id": None,
+        "paid_at": None,
+    }
+    loads = []
+    monkeypatch.setattr(
+        main,
+        "get_analysis_by_id",
+        lambda *args, **_kwargs: loads.append(args) or _saved_analysis_record(analysis),
+    )
+
+    unpaid = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": analysis_id},
+    )
+    assert unpaid.status_code == 403
+    assert loads == []
+
+    _seed_paid_packet_snapshot(analysis_id, payload)
+    monkeypatch.setitem(
+        main.app.dependency_overrides,
+        get_current_user,
+        lambda: "another-user",
+    )
+    other = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": analysis_id},
+    )
+    assert other.status_code == 403
+    assert loads == []
+    assert not other.content.startswith(b"%PDF")
+
+
+def test_jor246_alias_resolved_analysis_still_prints_whole_export_totals(monkeypatch):
+    legacy_id = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+    canonical_id = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    analysis = _jor246_partial_1099_analysis(canonical_id)
+    payload = _legacy_packet_payload(analysis, legacy_id)
+    _seed_paid_packet_snapshot(legacy_id, payload)
+    loads = []
+
+    def fake_get_analysis(aid, uid, client=None):
+        loads.append((aid, uid))
+        return {
+            "id": canonical_id,
+            "user_id": uid,
+            "result": analysis,
+        }
+
+    monkeypatch.setattr(main, "get_analysis_by_id", fake_get_analysis)
+
+    response = client.get(
+        "/api/year-close-packet/download",
+        params={"analysis_id": legacy_id},
+    )
+
+    assert response.status_code == 200, response.text
+    pdf_text = _pdf_text(response.content)
+    summary = _summary_block(pdf_text)
+    assert "Short-term net (export): $-300.00" in summary
+    assert "Wash-sale disallowed (export): $30.00" in summary
+    assert PARTIAL_1099_ACCOUNTS_ONLY_LABEL not in pdf_text
+    assert loads == [(legacy_id, "test-user-123")]
