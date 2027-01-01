@@ -4,6 +4,7 @@ import path from "node:path";
 const FORBIDDEN = ["ready for your CPA", "CPA-ready"];
 const PREVIEW_FORBIDDEN = [
   "sell instructions",
+  "what to wait on",
   "harvest instructions",
   "Unlock harvest plan",
   "Harvest plan is in the $49 packet",
@@ -45,15 +46,19 @@ describe("DIY checkout copy", () => {
     expect(hits).toEqual([]);
   });
 
-  it("keeps removed sell and harvest preview phrases out of the locked preview", () => {
-    const previewPath = path.resolve(
-      __dirname,
-      "../../app/components/HarvestingSuggestions.tsx",
-    );
-    const text = fs.readFileSync(previewPath, "utf8").toLowerCase();
-    const hits = PREVIEW_FORBIDDEN.filter((phrase) =>
-      text.includes(phrase.toLowerCase()),
-    );
+  it("keeps removed sell and harvest preview phrases out of app and lib strings", () => {
+    const clientRoot = path.resolve(__dirname, "../..");
+    const hits: string[] = [];
+    for (const root of SCAN_ROOTS) {
+      for (const file of collectSourceFiles(path.join(clientRoot, root))) {
+        const text = fs.readFileSync(file, "utf8").toLowerCase();
+        for (const phrase of PREVIEW_FORBIDDEN) {
+          if (text.includes(phrase.toLowerCase())) {
+            hits.push(`${path.relative(clientRoot, file)}: ${phrase}`);
+          }
+        }
+      }
+    }
     expect(hits).toEqual([]);
   });
 });

@@ -793,7 +793,7 @@ export default function HarvestingSuggestions({
           </Typography>
           <Typography variant="body2" color="text.secondary">
             {lotsWithLosses > 0
-              ? `${lotsWithLosses} open lot${lotsWithLosses === 1 ? "" : "s"} show an unrealized loss. Pay $49 for lot-level detail and wash-sale timing, and the year-close PDF.`
+              ? `${lotsWithLosses} open lot${lotsWithLosses === 1 ? "" : "s"} show an unrealized loss. Pay $49 for lot-level detail, wash-sale timing, and the year-close PDF.`
               : "Pay $49 to unlock lot-level detail, wash-sale timing, and the year-close PDF."}
           </Typography>
         </CardContent>

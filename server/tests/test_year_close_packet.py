@@ -566,6 +566,7 @@ _FORBIDDEN_CHECKOUT_PHRASES = (
 )
 _REMOVED_PREVIEW_PHRASES = (
     "sell instructions",
+    "what to wait on",
     "harvest instructions",
     "Unlock harvest plan",
     "Harvest plan is in the $49 packet",
@@ -720,11 +721,21 @@ def test_cpa_ready_phrases_are_absent_from_checkout_app_and_pdf_strings():
         assert phrase.lower() not in packet_checkout_name(2026).lower()
         assert phrase.lower() not in packet_checkout_description(2026).lower()
         assert phrase.lower() not in PACKET_CHECKOUT_SUBMIT_MESSAGE.lower()
-    preview_source = (
-        repo_root / "client" / "app" / "components" / "HarvestingSuggestions.tsx"
-    ).read_text(encoding="utf-8").lower()
+    preview_roots = [
+        repo_root / "client" / "app",
+        repo_root / "client" / "lib",
+    ]
+    for root in preview_roots:
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            if path.suffix not in {".ts", ".tsx", ".js", ".jsx"}:
+                continue
+            lowered = path.read_text(encoding="utf-8").lower()
+            for phrase in _REMOVED_PREVIEW_PHRASES:
+                if phrase.lower() in lowered:
+                    hits.append(f"{path.relative_to(repo_root)}: {phrase}")
     for phrase in _REMOVED_PREVIEW_PHRASES:
-        assert phrase.lower() not in preview_source
         assert phrase.lower() not in packet_checkout_name(2026).lower()
         assert phrase.lower() not in packet_checkout_description(2026).lower()
         assert phrase.lower() not in PACKET_CHECKOUT_SUBMIT_MESSAGE.lower()

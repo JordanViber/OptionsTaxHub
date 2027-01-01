@@ -148,7 +148,7 @@ describe("HarvestingSuggestions", () => {
     expect(screen.getByText("Lot detail is in the $49 packet")).toBeInTheDocument();
     expect(
       screen.getByText(
-        /Pay \$49 for lot-level detail and wash-sale timing, and the year-close PDF/,
+        /Pay \$49 for lot-level detail, wash-sale timing, and the year-close PDF/,
       ),
     ).toBeInTheDocument();
   });
