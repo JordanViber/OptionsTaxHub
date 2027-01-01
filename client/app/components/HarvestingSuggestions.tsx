@@ -680,7 +680,7 @@ function LockedHarvestPreview({
               fontWeight: 700,
             }}
           >
-            Harvest preview
+            Open-lot preview
           </Typography>
           {totals.count > 0 ? (
             <Typography
@@ -716,7 +716,7 @@ function LockedHarvestPreview({
         </Box>
         {showUnlockCta ? (
           <Button variant="contained" onClick={scrollToPacketPanel}>
-            Unlock harvest plan — $49
+            Unlock year-close packet — $49
           </Button>
         ) : null}
       </Box>
@@ -789,12 +789,12 @@ export default function HarvestingSuggestions({
         <CardContent>
           <Dec31Note />
           <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
-            Harvest plan is in the $49 packet
+            Lot detail is in the $49 packet
           </Typography>
           <Typography variant="body2" color="text.secondary">
             {lotsWithLosses > 0
-              ? `${lotsWithLosses} open lot${lotsWithLosses === 1 ? "" : "s"} show an unrealized loss. Pay $49 for lot-level sell instructions, replacements, and the CPA PDF.`
-              : "Pay $49 to unlock lot-level harvest instructions, wash-sale detail, and the year-close PDF."}
+              ? `${lotsWithLosses} open lot${lotsWithLosses === 1 ? "" : "s"} show an unrealized loss. Pay $49 for lot-level detail, wash-sale timing and the year-close PDF.`
+              : "Pay $49 to unlock lot-level detail, wash-sale timing, and the year-close PDF."}
           </Typography>
         </CardContent>
       </Card>

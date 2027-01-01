@@ -615,7 +615,7 @@ function getRecommendedNextSteps(
       steps.push(lockedPreviewLotLossCopy(totals.count, formatUsd(totals.totalLoss)));
     } else if (totals.unknownLossCount === 0) {
       steps.push(
-        "This page shows the free compare. The $49 PDF adds harvest notes, wash chains, and lot-level 1099 reconciliation.",
+        "This page shows the free compare. The $49 PDF adds lot-level 1099 reconciliation and wash-sale chains.",
       );
     }
     if (totals.unknownLossCount > 0) {
