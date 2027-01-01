@@ -38,18 +38,25 @@ WASH_SALE_CHAINS_REANALYZE_HINT = "Re-analyze to see wash-sale chains"
 OPEN_LOTS_REANALYZE_HINT = "Re-analyze to see the lot table"
 PACKET_PRODUCT_NAME = "Year-close packet"
 PACKET_METADATA_PRODUCT = "year_close_packet"
-# Stripe Checkout left-rail copy. Name stays recognizable; description sells
-# the download so the $49 page is not a blank "Year-close packet" label.
-PACKET_CHECKOUT_NAME = "Year-close packet — ready for your CPA"
-PACKET_CHECKOUT_DESCRIPTION = (
-    "Downloadable year-close PDF for this tax year: lot-level 1099 reconciliation, "
-    "wash chains, and harvest notes, plus updates for that tax year. "
-    "One-time $49. The free dashboard compare stays on the page. "
-    "Not a filed Form 8949."
-)
 PACKET_CHECKOUT_SUBMIT_MESSAGE = (
     "One payment. Your year-close PDF is ready when you return to OptionsTaxHub."
 )
+
+
+def packet_checkout_name(tax_year: int) -> str:
+    """Stripe Checkout product name for this run's tax year."""
+    return f"OptionsTaxHub {int(tax_year)} Season Unlock"
+
+
+def packet_checkout_description(tax_year: int) -> str:
+    """Stripe Checkout product description aimed at DIY filers."""
+    year = int(tax_year)
+    return (
+        f"Robinhood {year} year-close for doing your own taxes: lot table, "
+        "wash-sale chains, and 1099-B reconciliation to check against "
+        "TurboTax, H&R Block, or FreeTaxUSA. Not tax advice. "
+        "Share it with your tax pro if you use one."
+    )
 
 PACKET_DISCLAIMER = (
     "This is a reconciliation packet, not a filed Form 8949. "
@@ -420,7 +427,7 @@ def csv_wash_sale_lots(analysis: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def harvest_opportunities(analysis: dict[str, Any]) -> list[dict[str, Any]]:
-    """CPA-scannable harvest rows from existing suggestions. No engine rewrite."""
+    """Harvest rows from existing suggestions. No engine rewrite."""
     rows: list[dict[str, Any]] = []
     for suggestion in analysis.get("suggestions") or []:
         if not isinstance(suggestion, dict):
@@ -2171,16 +2178,17 @@ def session_grants_packet(session: Any, analysis_id: str = "") -> bool:
     return granted
 
 
-def packet_checkout_line_items() -> list[dict[str, Any]]:
+def packet_checkout_line_items(tax_year: int) -> list[dict[str, Any]]:
     """Inline price_data so TEST and LIVE do not share TipJar price IDs."""
+    year = int(tax_year)
     return [
         {
             "price_data": {
                 "currency": "usd",
                 "unit_amount": PACKET_AMOUNT_CENTS,
                 "product_data": {
-                    "name": PACKET_CHECKOUT_NAME,
-                    "description": PACKET_CHECKOUT_DESCRIPTION,
+                    "name": packet_checkout_name(year),
+                    "description": packet_checkout_description(year),
                 },
             },
             "quantity": 1,

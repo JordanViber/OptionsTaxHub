@@ -133,6 +133,22 @@ describe("HarvestingSuggestions", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("uses year-close PDF copy on the locked harvest packet card", () => {
+    render(
+      <HarvestingSuggestions suggestions={[]} lotsWithLosses={1} locked />,
+    );
+
+    expect(screen.getByTestId("harvest-packet-preview")).toBeInTheDocument();
+    expect(screen.queryByText(/ready for your CPA/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/CPA-ready/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/CPA PDF/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Pay \$49 for lot-level sell instructions, replacements, and the year-close PDF/,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("shows packet preview instead of sell recipes when locked", () => {
     render(
       <HarvestingSuggestions

@@ -5732,7 +5732,7 @@ async def create_year_close_packet_checkout(
     try:
         session = stripe.checkout.Session.create(
             mode="payment",
-            line_items=packet_checkout_line_items(),
+            line_items=packet_checkout_line_items(int(tax_year)),
             custom_text=packet_checkout_custom_text(),
             success_url=success_url,
             cancel_url=cancel_url,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import inspect
 import json
 import logging
 import threading
@@ -30,9 +31,10 @@ from year_close_packet import (
     LOT_MATCH_TITLE,
     OPTIONS_WASH_SALE_FAQ,
     PACKET_AMOUNT_CENTS,
-    PACKET_CHECKOUT_DESCRIPTION,
-    PACKET_CHECKOUT_NAME,
     PACKET_CHECKOUT_SUBMIT_MESSAGE,
+    packet_checkout_description,
+    packet_checkout_line_items,
+    packet_checkout_name,
     PACKET_DISCLAIMER,
     PACKET_METADATA_PRODUCT,
     PACKET_STORE,
@@ -524,20 +526,28 @@ def test_checkout_session_is_4900_cents_year_close_packet_not_tips(monkeypatch):
     line_items = captured["line_items"]
     price_data = line_items[0]["price_data"]
     assert price_data["unit_amount"] == 4900
-    assert price_data["product_data"]["name"] == PACKET_CHECKOUT_NAME
-    assert price_data["product_data"]["description"] == PACKET_CHECKOUT_DESCRIPTION
-    assert "CPA" in price_data["product_data"]["name"]
-    assert "Downloadable year-close PDF" in price_data["product_data"]["description"]
-    assert "free dashboard compare" in price_data["product_data"]["description"]
+    assert price_data["currency"] == "usd"
+    assert price_data["product_data"]["name"] == packet_checkout_name(2025)
+    assert price_data["product_data"]["description"] == packet_checkout_description(2025)
+    assert "2025" in price_data["product_data"]["name"]
+    assert "2025" in price_data["product_data"]["description"]
+    assert "2026" not in price_data["product_data"]["name"]
+    assert "2026" not in price_data["product_data"]["description"]
+    assert "ready for your CPA" not in price_data["product_data"]["name"]
+    assert "CPA-ready" not in price_data["product_data"]["description"]
     assert captured["custom_text"]["submit"]["message"] == PACKET_CHECKOUT_SUBMIT_MESSAGE
     assert captured["mode"] == "payment"
     assert captured["metadata"]["product"] == PACKET_METADATA_PRODUCT
+    assert captured["metadata"]["tax_year"] == "2025"
     # Must not reuse TipJar price IDs
     assert "price" not in line_items[0]
     assert captured["success_url"].startswith(
         "https://options-tax-hub-client-staging.onrender.com/dashboard"
     )
     assert "packet_session={CHECKOUT_SESSION_ID}" in captured["success_url"]
+    assert captured["cancel_url"] == (
+        "https://options-tax-hub-client-staging.onrender.com/dashboard?packet_canceled=1"
+    )
     assert captured["api_key"] == "sk_test_packet_key"
     assert captured["idempotency_key"] == (
         "year-close-packet:test-user-123:analysis-sample-1:2025"
@@ -545,6 +555,162 @@ def test_checkout_session_is_4900_cents_year_close_packet_not_tips(monkeypatch):
     packet_source = Path(main.__file__).read_text(encoding="utf-8")
     assert "stripe.api_key =" not in packet_source
     assert "stripe.api_key=" not in packet_source
+
+
+_FORBIDDEN_CHECKOUT_PHRASES = (
+    "ready for your CPA",
+    "CPA-ready",
+)
+_CHECKOUT_COPY_BANNED = (
+    "TXF",
+    "TurboTax import",
+    "auto-import",
+    "harvest",
+    "sell",
+    "trade",
+    "TSLA",
+    "SPCX",
+)
+
+
+def _assert_diy_checkout_copy(name: str, description: str, tax_year: int) -> None:
+    year = str(tax_year)
+    other_year = "2025" if tax_year == 2026 else "2026"
+    assert name == packet_checkout_name(tax_year)
+    assert description == packet_checkout_description(tax_year)
+    assert year in name
+    assert year in description
+    assert other_year not in name
+    assert other_year not in description
+    lowered_name = name.lower()
+    lowered_description = description.lower()
+    for phrase in _FORBIDDEN_CHECKOUT_PHRASES:
+        assert phrase.lower() not in lowered_name
+        assert phrase.lower() not in lowered_description
+    for phrase in _CHECKOUT_COPY_BANNED:
+        assert phrase.lower() not in lowered_name
+        assert phrase.lower() not in lowered_description
+    assert "TurboTax" in description
+    assert "H&R Block" in description
+    assert "FreeTaxUSA" in description
+    assert "doing your own taxes" in description
+    assert "Not tax advice" in description
+
+
+def test_packet_checkout_copy_uses_run_year_not_a_hardcoded_year():
+    source = inspect.getsource(packet_checkout_name) + inspect.getsource(
+        packet_checkout_description
+    )
+    assert "2025" not in source
+    assert "2026" not in source
+    assert "tax_year" in source
+
+    _assert_diy_checkout_copy(
+        packet_checkout_name(2026),
+        packet_checkout_description(2026),
+        2026,
+    )
+    _assert_diy_checkout_copy(
+        packet_checkout_name(2025),
+        packet_checkout_description(2025),
+        2025,
+    )
+    line_2026 = packet_checkout_line_items(2026)[0]["price_data"]
+    line_2025 = packet_checkout_line_items(2025)[0]["price_data"]
+    assert line_2026["unit_amount"] == PACKET_AMOUNT_CENTS
+    assert line_2025["unit_amount"] == PACKET_AMOUNT_CENTS
+    assert line_2026["currency"] == "usd"
+    assert line_2025["currency"] == "usd"
+    _assert_diy_checkout_copy(
+        line_2026["product_data"]["name"],
+        line_2026["product_data"]["description"],
+        2026,
+    )
+    _assert_diy_checkout_copy(
+        line_2025["product_data"]["name"],
+        line_2025["product_data"]["description"],
+        2025,
+    )
+
+
+def test_checkout_session_copy_for_2026_run_uses_run_year(monkeypatch):
+    _test_stripe_env(monkeypatch)
+    analysis = deepcopy(SAMPLE_ANALYSIS)
+    analysis["analysis_id"] = "analysis-sample-2026"
+    analysis["tax_profile"] = {"tax_year": 2026, "filing_status": "single"}
+    remember_analysis("analysis-sample-2026", "test-user-123", analysis)
+    monkeypatch.setattr(main, "lookup_analysis_for_entitlement", lambda *_args: (None, True))
+    captured = {}
+
+    def fake_create(**kwargs):
+        captured.update(kwargs)
+        return FakeCheckoutSession(**kwargs)
+
+    monkeypatch.setattr(main.stripe.checkout.Session, "create", fake_create)
+
+    response = client.post(
+        "/api/year-close-packet/checkout",
+        json={"analysis_id": "analysis-sample-2026", "analysis": analysis},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["amount"] == 4900
+    assert body["product"] == "Year-close packet"
+    assert body["stripe_mode"] == "test"
+    assert captured["mode"] == "payment"
+    assert captured["metadata"]["tax_year"] == "2026"
+    price_data = captured["line_items"][0]["price_data"]
+    assert price_data["unit_amount"] == 4900
+    assert price_data["currency"] == "usd"
+    _assert_diy_checkout_copy(
+        price_data["product_data"]["name"],
+        price_data["product_data"]["description"],
+        2026,
+    )
+    assert captured["success_url"].startswith(
+        "https://options-tax-hub-client-staging.onrender.com/dashboard"
+    )
+    assert "packet_session={CHECKOUT_SESSION_ID}" in captured["success_url"]
+    assert captured["cancel_url"] == (
+        "https://options-tax-hub-client-staging.onrender.com/dashboard?packet_canceled=1"
+    )
+    assert captured["idempotency_key"] == (
+        "year-close-packet:test-user-123:analysis-sample-2026:2026"
+    )
+
+
+def test_cpa_ready_phrases_are_absent_from_checkout_app_and_pdf_strings():
+    repo_root = Path(__file__).resolve().parents[2]
+    scan_roots = [
+        repo_root / "server",
+        repo_root / "client" / "app",
+        repo_root / "client" / "lib",
+    ]
+    skip_parts = {"tests", "node_modules", "venv", ".venv", "__pycache__", ".next"}
+    hits = []
+    for root in scan_roots:
+        for path in root.rglob("*"):
+            if not path.is_file():
+                continue
+            if path.suffix not in {".py", ".ts", ".tsx", ".js", ".jsx"}:
+                continue
+            if skip_parts.intersection(path.parts):
+                continue
+            text = path.read_text(encoding="utf-8")
+            lowered = text.lower()
+            for phrase in _FORBIDDEN_CHECKOUT_PHRASES:
+                if phrase.lower() in lowered:
+                    hits.append(f"{path.relative_to(repo_root)}: {phrase}")
+    payload = build_packet_payload(SAMPLE_ANALYSIS, analysis_id="analysis-sample-1")
+    pdf_text = _pdf_text(render_packet_pdf(payload)).lower()
+    plain = packet_plain_text(payload).lower()
+    for phrase in _FORBIDDEN_CHECKOUT_PHRASES:
+        assert phrase.lower() not in pdf_text
+        assert phrase.lower() not in plain
+        assert phrase.lower() not in packet_checkout_name(2026).lower()
+        assert phrase.lower() not in packet_checkout_description(2026).lower()
+        assert phrase.lower() not in PACKET_CHECKOUT_SUBMIT_MESSAGE.lower()
+    assert hits == []
 
 
 def test_checkout_keeps_client_analysis_id_when_history_is_missing(monkeypatch):
