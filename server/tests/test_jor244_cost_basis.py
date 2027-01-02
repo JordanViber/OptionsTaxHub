@@ -524,14 +524,19 @@ def test_da_first_keeps_every_later_1099b_page():
 Form 1099-DA
 Digital Asset Proceeds
 Proceeds from Broker and Barter Exchange Transactions
-BTC / CUSIP: 000000000 / Symbol: BTC
+ETH / CUSIP: 000000000 / Symbol: ETH
 06/02/26 1.000 100.00 01/05/26 0.00 ... 100.00 Sale
 Proceeds from Broker and Barter Exchange Transactions
+2026 1099-B* OMB No. 1545-0715
+1a- Description of property/CUSIP/Symbol
+This page mentions BTC and Digital Asset beside the stock lots.
 SHORT TERM TRANSACTIONS FOR NONCOVERED TAX LOTS
 Report on Form 8949, Part I with Box B checked.
 DDD CORP / CUSIP: 111111111 / Symbol: DDD
 06/02/26 10.000 1,000.00 02/02/26 ... ... 1,000.00 Sale
 Proceeds from Broker and Barter Exchange Transactions
+2026 1099-B* OMB No. 1545-0715
+1a- Description of property/CUSIP/Symbol
 SHORT TERM TRANSACTIONS FOR COVERED TAX LOTS
 Report on Form 8949, Part I with Box A checked.
 EEE CORP / CUSIP: 222222222 / Symbol: EEE
@@ -539,7 +544,7 @@ EEE CORP / CUSIP: 222222222 / Symbol: EEE
 """
     scoped, contains_da = split_1099b_text(text)
     assert contains_da is True
-    assert "BTC" not in scoped
+    assert "ETH" not in scoped
     lots = extract_1099b_lots(text)
     assert {lot.symbol for lot in lots} == {"DDD", "EEE"}
 

@@ -25,6 +25,10 @@ _DA_SECTION = re.compile(
     r"1099-DA|Form\s+1099-DA|Digital Asset(?:s)? Proceeds",
     re.IGNORECASE,
 )
+_1099B_PAGE = re.compile(
+    r"1099-B|OMB No\.\s*1545-0715|Description of property/CUSIP/Symbol",
+    re.IGNORECASE,
+)
 _TOTAL_SHORT_TERM_PATTERN = re.compile(
     rf"Total\s+Short-term\s*(?P<proceeds>{_NUMBER})\s*"
     rf"(?P<cost_basis>{_NUMBER})\s*(?P<market_discount>{_NUMBER})\s*"
@@ -324,10 +328,10 @@ def split_1099b_text(text: str) -> tuple[str, bool]:
         if resume:
             start = da.end() + resume.start()
         else:
-            # Skip a proceeds heading that still belongs to the 1099-DA
-            # section, then keep every later 1099-B page.
+            # Skip proceeds pages that are still the 1099-DA section, then
+            # keep every later page that carries a 1099-B form marker.
             headers = list(_PROCEEDS_SECTION.finditer(after))
-            start_at = 0
+            start_at = None
             for index, header in enumerate(headers):
                 chunk_end = (
                     headers[index + 1].start()
@@ -335,11 +339,10 @@ def split_1099b_text(text: str) -> tuple[str, bool]:
                     else len(after)
                 )
                 chunk = after[header.start() : chunk_end]
-                if re.search(r"\bBTC\b|1099-DA|Digital Asset", chunk, re.IGNORECASE):
-                    start_at = index + 1
-                    continue
-                break
-            if start_at >= len(headers):
+                if _1099B_PAGE.search(chunk):
+                    start_at = index
+                    break
+            if start_at is None:
                 return text[: da.start()], True
             start = da.end() + headers[start_at].start()
         return text[: da.start()] + text[start:], True
