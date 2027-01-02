@@ -324,10 +324,24 @@ def split_1099b_text(text: str) -> tuple[str, bool]:
         if resume:
             start = da.end() + resume.start()
         else:
-            # A 1099-DA page can repeat the proceeds heading. The 1099-B
-            # section is the later heading when the statement markers are absent.
+            # Skip a proceeds heading that still belongs to the 1099-DA
+            # section, then keep every later 1099-B page.
             headers = list(_PROCEEDS_SECTION.finditer(after))
-            start = da.end() + headers[-1].start()
+            start_at = 0
+            for index, header in enumerate(headers):
+                chunk_end = (
+                    headers[index + 1].start()
+                    if index + 1 < len(headers)
+                    else len(after)
+                )
+                chunk = after[header.start() : chunk_end]
+                if re.search(r"\bBTC\b|1099-DA|Digital Asset", chunk, re.IGNORECASE):
+                    start_at = index + 1
+                    continue
+                break
+            if start_at >= len(headers):
+                return text[: da.start()], True
+            start = da.end() + headers[start_at].start()
         return text[: da.start()] + text[start:], True
     return text[: da.start()], True
 

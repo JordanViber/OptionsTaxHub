@@ -517,6 +517,33 @@ def pdf_from_partial_ccc() -> bytes:
     return pdf_from_text(text)
 
 
+def test_da_first_keeps_every_later_1099b_page():
+    from pdf_1099_parser import split_1099b_text
+
+    text = """
+Form 1099-DA
+Digital Asset Proceeds
+Proceeds from Broker and Barter Exchange Transactions
+BTC / CUSIP: 000000000 / Symbol: BTC
+06/02/26 1.000 100.00 01/05/26 0.00 ... 100.00 Sale
+Proceeds from Broker and Barter Exchange Transactions
+SHORT TERM TRANSACTIONS FOR NONCOVERED TAX LOTS
+Report on Form 8949, Part I with Box B checked.
+DDD CORP / CUSIP: 111111111 / Symbol: DDD
+06/02/26 10.000 1,000.00 02/02/26 ... ... 1,000.00 Sale
+Proceeds from Broker and Barter Exchange Transactions
+SHORT TERM TRANSACTIONS FOR COVERED TAX LOTS
+Report on Form 8949, Part I with Box A checked.
+EEE CORP / CUSIP: 222222222 / Symbol: EEE
+06/02/26 10.000 900.00 03/02/26 0.00 ... 900.00 Sale
+"""
+    scoped, contains_da = split_1099b_text(text)
+    assert contains_da is True
+    assert "BTC" not in scoped
+    lots = extract_1099b_lots(text)
+    assert {lot.symbol for lot in lots} == {"DDD", "EEE"}
+
+
 def test_prior_year_1099_is_not_used_for_the_card():
     body = _analyze("jor244-f2.csv", prior_year_pdf_bytes(), "2025.pdf").json()
     assert body["cost_basis_check"]["year_mismatch"] is False
