@@ -1189,7 +1189,9 @@ function YearClosePacketPanelForAnalysis({
   // Hide Pay on a season receipt only after this snapshot is paid or the
   // sample gate already hid it. Promotion runs on the entitlement path.
   const hideSeasonPay =
-    Boolean(payGate?.hidePay) || (seasonUnlocked && paid);
+    Boolean(payGate?.hidePay) ||
+    (seasonUnlocked && paid) ||
+    analysis.sample_run === true;
 
   const handlePay = async (options?: {
     guestRedirect?: boolean;

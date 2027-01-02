@@ -436,7 +436,9 @@ class Form1099BLot(BaseModel):
     date_sold: Optional[date] = None
     date_acquired: Optional[date] = None
     proceeds: float = 0.0
-    cost_basis: float = 0.0
+    # None means the 1099-B left basis blank or printed "...". Explicit 0.00 stays 0.0.
+    cost_basis: Optional[float] = None
+    cost_basis_blank: bool = False
     wash_sale_disallowed: float = 0.0
     gain_or_loss: float = 0.0
     term: str = "short"
@@ -458,7 +460,7 @@ class LotMatchRow(BaseModel):
     export_settle_date: Optional[date] = None
     proceeds_1099: float = 0.0
     proceeds_export: float = 0.0
-    cost_basis_1099: float = 0.0
+    cost_basis_1099: Optional[float] = None
     cost_basis_export: float = 0.0
     wash_sale_disallowed: float = 0.0
 
@@ -496,6 +498,73 @@ class Supplemental1099Summary(BaseModel):
     matched_symbols: list[str] = []
     insights: list[str] = []
     lots: list[Form1099BLot] = Field(default_factory=list)
+    contains_1099_da: bool = False
+
+
+class CostBasisCorrection(BaseModel):
+    """One paid correction on a flagged cost-basis row."""
+
+    kind: Literal["csv", "manual", "confirm_zero"]
+    total_basis: Optional[float] = None
+    date_acquired: Optional[date] = None
+
+
+class CostBasisCheckRow(BaseModel):
+    """One flagged sale on the cost basis check card."""
+
+    row_id: str
+    symbol: str = ""
+    description: str = ""
+    account: str = ""
+    quantity: float = 0.0
+    proceeds: float = 0.0
+    date_sold: Optional[date] = None
+    date_acquired: Optional[date] = None
+    original_date_acquired: Optional[date] = None
+    form_8949_box: str = ""
+    box_assumed: bool = False
+    reason: str = ""
+    reported_basis: Optional[float] = None
+    reported_basis_blank: bool = False
+    csv_total_basis: Optional[float] = None
+    csv_date_acquired: Optional[date] = None
+    offer_csv_basis: bool = False
+    review_needed: bool = False
+    review_reason: str = ""
+    is_option: bool = False
+    is_aggregate: bool = False
+    wash_amount: Optional[float] = None
+    wash_permanent: bool = False
+    correction: Optional[CostBasisCorrection] = None
+    column_e_basis: Optional[float] = None
+    adjustment_code: str = ""
+    adjustment_amount: Optional[float] = None
+    gain_loss: Optional[float] = None
+    basis_source: str = ""
+    unresolved: bool = True
+
+
+class CostBasisCheck(BaseModel):
+    """Missing-basis detection for one analysis run.
+
+    Unpaid responses keep flagged_count and combined_proceeds only.
+    """
+
+    flagged_count: int = 0
+    combined_proceeds: float = 0.0
+    taxable_sale_count: int = 0
+    rows: list[CostBasisCheckRow] = Field(default_factory=list)
+    csv_only: bool = True
+    contains_1099_da: bool = False
+    da_notice: str = ""
+    incomplete: bool = False
+    unresolved_count: int = 0
+    year_mismatch: bool = False
+    corrections_apply_here_only: str = (
+        "Corrections apply only to this card and its worksheet. "
+        "Dashboard totals, FIFO, wash-sale, and the year-close PDF stay the same."
+    )
+    reanalyze_hint: str = ""
 
 
 # --- Portfolio Analysis Response ---
@@ -646,6 +715,8 @@ class PortfolioAnalysis(BaseModel):
     # Per-ticker replacement-buy check. Counts stay on the free payload.
     # Dollars, dates, and trigger rows follow the sample / season-unlock gate.
     harvest_checks: list[HarvestCheck] = []
+    # Cost basis check. Unpaid bodies keep only flagged_count and combined_proceeds.
+    cost_basis_check: Optional["CostBasisCheck"] = None
     disclaimer: str = (
         "This analysis is for educational and simulation purposes only. "
         "It does not constitute financial, tax, or investment advice. "

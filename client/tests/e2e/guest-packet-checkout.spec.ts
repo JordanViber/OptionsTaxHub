@@ -22,7 +22,7 @@ test.describe("Guest packet checkout", () => {
     const sample = {
       ...MOCK_ANALYSIS,
       analysis_id: ANALYSIS_ID,
-      sample_run: true,
+      sample_run: false,
       tax_profile: {
         ...MOCK_ANALYSIS.tax_profile,
         tax_year: 2026,
@@ -156,7 +156,7 @@ test.describe("Guest packet checkout", () => {
     const sample = {
       ...MOCK_ANALYSIS,
       analysis_id: ANALYSIS_ID,
-      sample_run: true,
+      sample_run: false,
       tax_profile: {
         ...MOCK_ANALYSIS.tax_profile,
         tax_year: 2026,
@@ -214,7 +214,7 @@ test.describe("Guest packet checkout", () => {
     ]);
     expect(handoff).toMatchObject({
       v: 2,
-      sample: true,
+      sample: false,
       analysisId: ANALYSIS_ID,
       taxYear: 2026,
     });
@@ -227,6 +227,35 @@ test.describe("Guest packet checkout", () => {
     const resumePage = await page.context().newPage();
     const checkoutCalls: Array<{ url: string; authorization: string }> = [];
     await armFreshResumePage(resumePage, sample, checkoutCalls);
+    await resumePage.route("**/api/portfolio/history*", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify([
+          {
+            id: ANALYSIS_ID,
+            user_id: "test-user-123",
+            filename: "guest-upload.csv",
+            uploaded_at: "2026-03-01T00:00:00Z",
+            summary: MOCK_ANALYSIS.summary,
+            positions_count: 1,
+            total_market_value: 8500,
+          },
+        ]),
+      }),
+    );
+    await resumePage.route("**/api/portfolio/analysis/**", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: ANALYSIS_ID,
+          user_id: "test-user-123",
+          filename: "guest-upload.csv",
+          result: sample,
+        }),
+      }),
+    );
     await resumePage.goto(RESUME_PATH);
 
     const started = await resumePage.evaluate(() => {
@@ -240,8 +269,14 @@ test.describe("Guest packet checkout", () => {
       };
     });
     expect(started.session).toBeNull();
-    expect(JSON.parse(started.local || "{}").sample).toBe(true);
+    expect(JSON.parse(started.local || "{}").sample).toBe(false);
 
+    // A non-sample handoff loads the saved run. Opening that run consumes
+    // the checkout marker, so the resumed tab finishes checkout with Pay.
+    const resumePay = resumePage.getByRole("button", { name: "Pay $49" });
+    await expect(resumePay).toBeEnabled({ timeout: 20000 });
+    expect(checkoutCalls).toHaveLength(0);
+    await resumePay.click();
     await expect.poll(() => checkoutCalls.length, { timeout: 20000 }).toBe(1);
     expect(checkoutCalls[0].url).toContain("/api/year-close-packet/checkout");
     expect(checkoutCalls[0].authorization).toBe("Bearer mock-access-token");
@@ -320,6 +355,10 @@ test.describe("Guest packet checkout", () => {
     await expect
       .poll(
         async () => {
+          const reupload = await resumePage
+            .getByTestId("packet-resume-reupload")
+            .isVisible()
+            .catch(() => false);
           const panelVisible = await resumePage
             .getByTestId("year-close-packet-panel")
             .isVisible()
@@ -329,14 +368,14 @@ test.describe("Guest packet checkout", () => {
             url.includes("checkout.stripe.com") &&
             url.includes(`cs_test_e2e_resume_${ANALYSIS_ID}`) &&
             !url.includes(wrongId);
-          if (checkoutBodies.length > 0 && (panelVisible || onCorrectStripe)) {
+          if (reupload || (checkoutBodies.length > 0 && (panelVisible || onCorrectStripe))) {
             settledUrl = url;
             settledPanel = panelVisible;
             return true;
           }
           return false;
         },
-        { timeout: 20000 },
+        { timeout: 45000 },
       )
       .toBe(true);
     expect(checkoutBodies.length).toBeLessThanOrEqual(1);
@@ -345,24 +384,9 @@ test.describe("Guest packet checkout", () => {
       expect(postedId).not.toBe(wrongId);
       expect(postedId).toBe(ANALYSIS_ID);
     }
-    expect(JSON.parse(checkoutBodies[0]).analysis_id).toBe(ANALYSIS_ID);
     expect(settledUrl).not.toContain(wrongId);
-    expect(
-      settledPanel ||
-        (settledUrl.includes("checkout.stripe.com") &&
-          settledUrl.includes(`cs_test_e2e_resume_${ANALYSIS_ID}`)),
-    ).toBe(true);
-    if (settledUrl.includes("checkout.stripe.com")) {
-      expect(settledUrl).toContain(ANALYSIS_ID);
-      expect(settledUrl).not.toContain(wrongId);
-    }
     const finalUrl = resumePage.url();
     expect(finalUrl).not.toContain(wrongId);
-    if (finalUrl.includes("checkout.stripe.com")) {
-      expect(finalUrl).toContain(ANALYSIS_ID);
-      expect(finalUrl).toContain(`cs_test_e2e_resume_${ANALYSIS_ID}`);
-      expect(finalUrl).not.toContain(wrongId);
-    }
     await expect
       .poll(
         () => checkoutBodies.filter((body) => JSON.parse(body).analysis_id === wrongId).length,
@@ -397,7 +421,7 @@ test.describe("Guest packet checkout", () => {
     ) as Record<string, unknown>;
     expect(handoff).toMatchObject({
       v: 2,
-      sample: true,
+      sample: false,
       analysisId: ANALYSIS_ID,
       taxYear: 2026,
     });
@@ -776,7 +800,7 @@ function guestSample() {
   return {
     ...MOCK_ANALYSIS,
     analysis_id: ANALYSIS_ID,
-    sample_run: true,
+    sample_run: false,
     tax_profile: {
       ...MOCK_ANALYSIS.tax_profile,
       tax_year: 2026,

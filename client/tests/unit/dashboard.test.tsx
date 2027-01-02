@@ -2242,7 +2242,7 @@ describe("DashboardPage", () => {
     expect(screen.getByTestId("year-close-packet-panel")).toHaveTextContent(
       "$49",
     );
-    expect(screen.getByRole("button", { name: "Pay $49" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Pay $49" })).not.toBeInTheDocument();
   });
 
   it("keeps 2026 sample + 2024 fixture as previous-year supplement, not a same-year compare", async () => {
@@ -2429,15 +2429,10 @@ describe("DashboardPage", () => {
     try {
       render(<DashboardPage />, { wrapper: createWrapper() });
       await waitFor(() => {
-        expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+        expect(screen.getByTestId("year-close-packet-panel")).toBeInTheDocument();
       });
-      fireEvent.click(screen.getByRole("button", { name: /Pay \$49/i }));
-      await waitFor(() => {
-        expect(mockAnalyzeMutate).toHaveBeenCalledTimes(1);
-      });
-      expect(store.get("optionstaxhub-packet-resume-checkout")).toBe("1");
-      expect(store.get("optionstaxhub-packet-resume-sample")).toBe("1");
-      expect(window.location.search).toContain("resume_checkout=1");
+      expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
+      expect(mockAnalyzeMutate).not.toHaveBeenCalled();
       expect(
         screen.queryByText(/guest snapshot must be restored/i),
       ).not.toBeInTheDocument();
@@ -2531,20 +2526,15 @@ describe("DashboardPage", () => {
     try {
       render(<DashboardPage />, { wrapper: createWrapper() });
       await waitFor(() => {
-        expect(checkoutCalls).toHaveLength(1);
+        expect(screen.getByTestId("year-close-packet-panel")).toBeInTheDocument();
       });
-      expect(mockAnalyzeMutate).toHaveBeenCalledTimes(1);
-      expect(checkoutCalls[0].url).toContain("/api/year-close-packet/checkout");
-      expect(checkoutCalls[0].authorization).toBe("Bearer mock-jwt-token");
-      expect(JSON.parse(checkoutCalls[0].body).analysis_id).toBe("analysis-resume-1");
-      expect(localStorage.getItem(PACKET_RESUME_LOCAL_KEY)).toBeNull();
-      expect(screen.queryByTestId("packet-resume-reupload")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
       await act(async () => {
         await new Promise((resolve) => {
           setTimeout(resolve, 30);
         });
       });
-      expect(checkoutCalls).toHaveLength(1);
+      expect(checkoutCalls).toHaveLength(0);
     } finally {
       globalThis.fetch = originalFetch;
       window.history.replaceState(null, "", "/dashboard");
@@ -3024,8 +3014,8 @@ describe("DashboardPage", () => {
     store.set("optionstaxhub-packet-pending:analysis-test-1", "cs_test_open");
     try {
       render(<DashboardPage />, { wrapper: createWrapper() });
-      const pay = await screen.findByRole("button", { name: /Pay \$49/i });
-      expect(pay).toBeEnabled();
+      expect(await screen.findByTestId("year-close-packet-panel")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
       expect(screen.queryByText(/Paid for this tax year/i)).not.toBeInTheDocument();
       expect(
         screen.queryByText(/Payment confirmed for tax year/i),

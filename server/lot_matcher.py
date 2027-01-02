@@ -122,7 +122,11 @@ def _candidate_score(lot: Form1099BLot, event: RealizedEvent) -> Optional[tuple[
     if date_score == 0:
         # Empty 1099 tickers wildcard symbol; date is the remaining guard.
         return None
-    basis_bonus = 1 if _cents_close(lot.cost_basis, export_basis) else 0
+    basis_bonus = (
+        1
+        if lot.cost_basis is not None and _cents_close(lot.cost_basis, export_basis)
+        else 0
+    )
     return (date_score, basis_bonus, 0)
 
 
@@ -161,7 +165,11 @@ def _row(
         export_settle_date=event.settle_date if event else None,
         proceeds_1099=_round_cents(lot.proceeds if lot else 0.0),
         proceeds_export=proceeds_export,
-        cost_basis_1099=_round_cents(lot.cost_basis if lot else 0.0),
+        cost_basis_1099=(
+            None
+            if lot is not None and lot.cost_basis is None
+            else _round_cents(lot.cost_basis if lot else 0.0)
+        ),
         cost_basis_export=cost_basis_export,
         wash_sale_disallowed=_round_cents(lot.wash_sale_disallowed if lot else 0.0),
     )
@@ -248,7 +256,9 @@ def match_1099b_lots(
     )
 
     lot_proceeds = _round_cents(sum(lot.proceeds for lot in parsed))
-    lot_basis = _round_cents(sum(lot.cost_basis for lot in parsed))
+    lot_basis = _round_cents(
+        sum(lot.cost_basis for lot in parsed if lot.cost_basis is not None)
+    )
     lot_wash = _round_cents(sum(lot.wash_sale_disallowed for lot in parsed))
     summary_proceeds = _round_cents(
         _as_float(short_term_proceeds) + _as_float(long_term_proceeds)

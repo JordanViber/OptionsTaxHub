@@ -823,11 +823,7 @@ test.describe("Open 2026 sample", () => {
       expect(box!.y + box!.height).toBeLessThanOrEqual(size!.height + 1);
       if (viewport.width === 390) {
         expect(box!.width).toBeGreaterThanOrEqual(240);
-        const payBox = await page
-          .getByRole("button", { name: "Pay $49" })
-          .boundingBox();
-        expect(payBox).not.toBeNull();
-        expect(box!.y).toBeGreaterThanOrEqual(payBox!.y + payBox!.height - 1);
+        await expect(page.getByRole("button", { name: "Pay $49" })).toHaveCount(0);
       }
     });
   }
@@ -969,7 +965,7 @@ test.describe("Open 2026 sample", () => {
       .getByRole("link", { name: "Tax", exact: true })
       .click();
     await expect(page).toHaveURL(/\/dashboard/);
-    await expect(page.getByRole("button", { name: /Pay \$49/i })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Pay \$49/i })).toHaveCount(0);
   });
 
   test("empty desk vertical what-if on phone-390", async ({ page }) => {
@@ -1185,7 +1181,7 @@ test.describe("Wash-sale chain explainer", () => {
       });
       await expect(page.getByText(/Lot ledger \(2\)/)).toBeVisible();
       await expect(page.getByText("Net Open Position Value")).toBeVisible();
-      await expect(page.getByRole("button", { name: "Pay $49" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Pay $49" })).toHaveCount(0);
       await expect(page.getByTestId("entry-analysis-panel")).toHaveCount(0);
       await expect(page.getByTestId("wash-sale-chain-card")).toBeVisible();
       await expect(page.getByText(amdSentence).first()).toBeVisible();

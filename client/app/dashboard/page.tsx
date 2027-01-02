@@ -68,6 +68,7 @@ import {
   fetchAnalysisById,
   fetchSeasonUnlocked,
   fetchWashSaleChains,
+  fetchCostBasisCheck,
   WASH_SALE_CHAIN_REANALYZE_HINT,
   cleanupOrphanHistory,
   deleteAnalysis,
@@ -78,6 +79,7 @@ import {
 import FirstRunEmptyState from "../components/FirstRunEmptyState";
 import AppShell from "../components/AppShell";
 import Supplemental1099InsightsPanel from "../components/Supplemental1099InsightsPanel";
+import CostBasisCheckCard from "../components/CostBasisCheckCard";
 import {
   PACKET_SCOPE_COPY,
   SUPPLEMENTAL_1099_AFTER_FIRST_RUN_COPY,
@@ -112,6 +114,7 @@ import { isEmailConfirmed } from "@/lib/supabase";
 import { beginGuestPersist, endGuestPersist } from "@/lib/guest-persist-lock";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
+  CostBasisCheck,
   PortfolioAnalysis,
   AnalysisHistoryItem,
   LotMatchReport,
@@ -974,6 +977,7 @@ function ResultsSection({
   packetUnlocked,
   seasonUnlocked,
   washChainHint,
+  onCostBasisCheckChange,
 }: Readonly<{
   displayedAnalysis: PortfolioAnalysis;
   analysisSource: AnalysisSource | null;
@@ -988,6 +992,7 @@ function ResultsSection({
   packetUnlocked: boolean;
   seasonUnlocked: boolean;
   washChainHint?: string | null;
+  onCostBasisCheckChange?: (check: CostBasisCheck) => void;
 }>) {
   const harvestTeasers = buildHarvestTeasers(
     displayedAnalysis.suggestions,
@@ -1107,6 +1112,14 @@ function ResultsSection({
             sampleRun={Boolean(displayedAnalysis.sample_run)}
           />
         )}
+
+        {displayedAnalysis ? (
+          <CostBasisCheckCard
+            analysis={displayedAnalysis}
+            filingOpen={filingOpen}
+            onCheckChange={onCostBasisCheckChange}
+          />
+        ) : null}
 
         {shouldPrompt1099Supplement && (
           <Alert severity="info" variant="outlined">
@@ -1792,6 +1805,9 @@ export default function DashboardPage() {
   const washChainCount = displayedAnalysis?.wash_sale_chains?.length ?? 0;
   const seasonGateOn = seasonUnlockEnabled();
   const lotRowsMissing = lotMatchRowsMissing(displayedAnalysis?.lot_match_report);
+  const costBasisRowsMissing =
+    (displayedAnalysis?.cost_basis_check?.flagged_count ?? 0) > 0 &&
+    (displayedAnalysis?.cost_basis_check?.rows?.length ?? 0) === 0;
   const filingFetch =
     Boolean(washChainAnalysisId) &&
     !washChainIsSample &&
@@ -1803,7 +1819,8 @@ export default function DashboardPage() {
   const needsFilingDetail =
     washChainCount === 0 ||
     (seasonGateOn && seasonUnlocked && lotRowsMissing) ||
-    harvestStillCounted;
+    harvestStillCounted ||
+    costBasisRowsMissing;
   const displayedAnalysisRef = useRef(displayedAnalysis);
   displayedAnalysisRef.current = displayedAnalysis;
   useEffect(() => {
@@ -1818,8 +1835,11 @@ export default function DashboardPage() {
     washChainFetchedFor.current = requestedId;
     let cancelled = false;
     fetchWashSaleChains(requestedId)
-      .then((result) => {
+      .then(async (result) => {
         if (cancelled) return;
+        const costCheck = costBasisRowsMissing
+          ? await fetchCostBasisCheck(requestedId)
+          : null;
         const chains = result.chains;
         if (chains.length === 0) {
           setWashChainHint(result.hint);
@@ -1850,6 +1870,10 @@ export default function DashboardPage() {
             next = { ...next, harvest_checks: result.harvestChecks };
             changed = true;
           }
+          if (costCheck && (costCheck.rows?.length ?? 0) > 0) {
+            next = { ...next, cost_basis_check: costCheck };
+            changed = true;
+          }
           if (!changed) return current;
           if (seasonUnlockEnabled()) {
             return { ...next, season_detail: true };
@@ -1857,10 +1881,22 @@ export default function DashboardPage() {
           return next;
         });
       })
-      .catch(() => {
+      .catch(async () => {
         if (!cancelled) {
           setWashChainHint(WASH_SALE_CHAIN_REANALYZE_HINT);
         }
+        if (cancelled || !costBasisRowsMissing) {
+          return;
+        }
+        const costCheck = await fetchCostBasisCheck(requestedId);
+        if (cancelled || !costCheck || (costCheck.rows?.length ?? 0) === 0) {
+          return;
+        }
+        setLoadedAnalysis((current) => {
+          const base = current ?? displayedAnalysisRef.current;
+          if (!base || base.analysis_id !== requestedId) return current;
+          return { ...base, cost_basis_check: costCheck };
+        });
       });
     return () => {
       cancelled = true;
@@ -1873,6 +1909,7 @@ export default function DashboardPage() {
     filingFetch,
     needsFilingDetail,
     washChainAnalysisId,
+    costBasisRowsMissing,
   ]);
 
   useEffect(() => {
@@ -3243,6 +3280,15 @@ export default function DashboardPage() {
               packetUnlocked={packetUnlocked}
               seasonUnlocked={seasonUnlocked}
               washChainHint={washChainHint}
+              onCostBasisCheckChange={(check) => {
+                const requestedId = displayedAnalysis?.analysis_id;
+                setLoadedAnalysis((current) => {
+                  const base = current ?? displayedAnalysisRef.current;
+                  if (!base) return current;
+                  if (requestedId && base.analysis_id !== requestedId) return current;
+                  return { ...base, cost_basis_check: check };
+                });
+              }}
             />
           )}
 

@@ -69,7 +69,10 @@ export function realized2026SaleCount(analysis: PortfolioAnalysis): number {
   if (!realized || realized.tax_year !== SEASON_UNLOCK_YEAR) {
     return 0;
   }
-  return realized.transactions_count > 0 ? realized.transactions_count : 0;
+  const realizedCount =
+    realized.transactions_count > 0 ? realized.transactions_count : 0;
+  const flaggedSales = analysis.cost_basis_check?.taxable_sale_count ?? 0;
+  return Math.max(realizedCount, flaggedSales);
 }
 
 export type SeasonPayGate = {
