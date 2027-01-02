@@ -99,6 +99,9 @@ def test_f2_parser_keeps_blank_distinct_from_zero_through_pdf_extraction():
     pdf_bytes = f2_pdf_bytes()
     text = extract_text_from_pdf(pdf_bytes)
     assert "Proceeds from Broker and Barter Exchange Transactions" in text
+    assert "OMB No. 1545-0715" in text
+    assert "1a- Description of property/CUSIP/Symbol" in text
+    assert "sh sold" not in text
     lots = extract_1099b_lots(text)
     by_symbol = {lot.symbol: lot for lot in lots}
     assert set(by_symbol) == {"DDD", "EEE", "FFF", "GGG"}
@@ -347,6 +350,171 @@ def test_combined_da_pdf_matches_1099b_only_in_both_orders():
 
     assert paid_rows(after) == paid_rows(only)
     assert paid_rows(before) == paid_rows(only)
+
+
+def test_combined_da_section_never_flags_the_zero_basis_btc_row():
+    only = _analyze("jor244-f2.csv", f2_pdf_bytes(), "f2.pdf").json()
+    bodies = []
+    for da_first, name in ((False, "da-after.pdf"), (True, "da-before.pdf")):
+        pdf_bytes = f2_da_pdf_bytes(da_first=da_first)
+        text = extract_text_from_pdf(pdf_bytes)
+        assert "Symbol: BTC" in text
+        assert "0.00" in text
+        lots = extract_1099b_lots(text)
+        assert {lot.symbol for lot in lots} == {"DDD", "EEE", "FFF", "GGG"}
+        assert all(lot.symbol != "BTC" for lot in lots)
+        body = _analyze("jor244-f2.csv", pdf_bytes, name).json()
+        bodies.append(body)
+        check = body["cost_basis_check"]
+        assert check["flagged_count"] == only["cost_basis_check"]["flagged_count"] == 3
+        assert check["combined_proceeds"] == only["cost_basis_check"]["combined_proceeds"]
+        assert check["combined_proceeds"] == pytest.approx(2200)
+        assert check["rows"] == []
+        assert check["da_notice"] == (
+            "This PDF also contains a 1099-DA section. Crypto is not included in this check."
+        )
+        assert "BTC" not in json.dumps(check)
+        assert body["supplemental_1099"]["short_term_proceeds"] == only["supplemental_1099"]["short_term_proceeds"]
+        assert body["supplemental_1099"]["long_term_proceeds"] == only["supplemental_1099"]["long_term_proceeds"]
+        assert body["summary"]["realized_summary"]["total_net"] == only["summary"]["realized_summary"]["total_net"]
+        only_report = only.get("lot_match_report") or {}
+        report = body.get("lot_match_report") or {}
+        assert report.get("matched_count") == only_report.get("matched_count")
+        assert report.get("gap_count") == only_report.get("gap_count")
+        assert report.get("unmatched_count") == only_report.get("unmatched_count")
+    for body in bodies:
+        mark_paid(body["analysis_id"], "cs_test_da_btc", "test-user-123")
+        paid = client.get(
+            f"/api/portfolio/analysis/{body['analysis_id']}/cost-basis-check"
+        ).json()["cost_basis_check"]
+        assert {row["symbol"] for row in paid["rows"]} == {"DDD", "EEE", "FFF"}
+        assert all(row["symbol"] != "BTC" for row in paid["rows"])
+        csv_text = client.get(
+            f"/api/portfolio/analysis/{body['analysis_id']}/cost-basis-worksheet.csv"
+        ).text
+        assert "BTC" not in csv_text
+
+
+def test_same_1099_and_csv_sale_is_counted_once():
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    free = body["cost_basis_check"]
+    assert free["flagged_count"] == 3
+    assert free["combined_proceeds"] == pytest.approx(2200)
+    assert free["rows"] == []
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_dedupe", "test-user-123")
+    paid = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+    ).json()["cost_basis_check"]
+    rows = paid["rows"]
+    assert paid["flagged_count"] == 3
+    assert paid["combined_proceeds"] == pytest.approx(2200)
+    assert len(rows) == 3
+    assert sum(row["proceeds"] for row in rows) == pytest.approx(2200)
+    fff = [row for row in rows if row["symbol"] == "FFF"]
+    assert len(fff) == 1
+    assert fff[0]["quantity"] == pytest.approx(2)
+    assert fff[0]["proceeds"] == pytest.approx(300)
+    buckets = {}
+    for row in rows:
+        buckets[row["form_8949_box"]] = buckets.get(row["form_8949_box"], 0) + row["proceeds"]
+    assert buckets == {"A": 900, "B": 1000, "E": 300}
+    csv_text = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.csv"
+    ).text
+    assert csv_text.count("FFF") == 1
+    pdf = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.pdf"
+    )
+    extracted = "\n".join(
+        page.extract_text() or "" for page in PdfReader(BytesIO(pdf.content)).pages
+    )
+    assert extracted.count("FFF") == 1
+    assert "3 unresolved" in extracted
+    for symbol, payload in (
+        ("DDD", {"kind": "csv"}),
+        ("EEE", {"kind": "csv"}),
+        (
+            "FFF",
+            {
+                "kind": "manual",
+                "total_basis": "250.00",
+                "date_acquired": "2024-01-05",
+            },
+        ),
+    ):
+        row = next(item for item in rows if item["symbol"] == symbol)
+        client.post(
+            f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+            json={"row_id": row["row_id"], **payload},
+        )
+    resolved = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.csv"
+    ).text
+    assert resolved.count("FFF") == 1
+    assert "subtotal of resolved rows" in resolved
+    assert ",750" in resolved or ",750.0" in resolved or ",750.00" in resolved
+    pdf_resolved = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.pdf"
+    )
+    resolved_text = "\n".join(
+        page.extract_text() or ""
+        for page in PdfReader(BytesIO(pdf_resolved.content)).pages
+    )
+    assert "Subtotal of resolved rows: $750.00 (3 row(s))." in resolved_text
+
+
+def test_partial_1099_sale_counts_once_in_free_totals_and_worksheet():
+    csv_bytes = (FIXTURES / "jor244-f1.csv").read_bytes()
+    pdf_bytes = pdf_from_partial_ccc()
+    response = client.post(
+        "/api/portfolio/analyze?tax_year=2026",
+        files={
+            "file": ("jor244-f1.csv", csv_bytes, "text/csv"),
+            "supplemental_1099": ("ccc.pdf", pdf_bytes, "application/pdf"),
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    free = body["cost_basis_check"]
+    # BBB stays a CSV gap. The CCC remainder and the 1099 lot are one sale.
+    assert free["flagged_count"] == 2
+    assert free["combined_proceeds"] == pytest.approx(148)
+    assert free["rows"] == []
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_partial_dedupe", "test-user-123")
+    paid = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+    ).json()["cost_basis_check"]
+    assert paid["flagged_count"] == 2
+    assert paid["combined_proceeds"] == pytest.approx(148)
+    ccc = [row for row in paid["rows"] if row["symbol"] == "CCC"]
+    assert len(ccc) == 1
+    assert ccc[0]["quantity"] == pytest.approx(6)
+    assert ccc[0]["proceeds"] == pytest.approx(48)
+    csv_text = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.csv"
+    ).text
+    assert csv_text.count("CCC") == 1
+
+
+def pdf_from_partial_ccc() -> bytes:
+    from tests.jor244_pdf import broker_1099_text, pdf_from_text
+
+    text = broker_1099_text(
+        tax_year=2026,
+        lots=[
+            "SHORT TERM TRANSACTIONS FOR NONCOVERED TAX LOTS",
+            "Report on Form 8949, Part I with Box B checked. Basis is NOT provided to the IRS.",
+            "CCC CORP / CUSIP: 666666666 / Symbol: CCC",
+            "08/04/26 6.000 48.00 02/03/26 ... ... 48.00 Sale",
+            "Security total: 48.00",
+        ],
+        short_proceeds="48.00",
+        short_basis="0.00",
+        short_gain="48.00",
+    )
+    return pdf_from_text(text)
 
 
 def test_prior_year_1099_is_not_used_for_the_card():

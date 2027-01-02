@@ -31,37 +31,54 @@ def broker_1099_text(
 Robinhood
 Enclosed is your {tax_year} Consolidated Tax Statement
 SUMMARY OF PROCEEDS, GAINS & LOSSES, ADJUSTMENTS AND WITHHOLDING
+Term Form 8949 type Proceeds Cost basis Market discount Wash sale loss disallowed Net gain or loss(-)
 Total Short-term {short_proceeds} {short_basis} 0.00 {short_wash} {short_gain}
 Total Long-term {long_proceeds} {long_basis} 0.00 {long_wash} {long_gain}
 Proceeds from Broker and Barter Exchange Transactions
+{tax_year} 1099-B* OMB No. 1545-0715
+Sales transactions are organized into sections according to term and covered status.
+1a- Description of property/CUSIP/Symbol
+1c- Date sold or disposed Quantity
+1d- Proceeds
+1b- Date acquired
+1e- Cost or other basis
+1g- Wash sale loss disallowed (W)
+Gain or loss(-)
+Additional information
 {lot_block}
 {extra}
 """
 
 
 DA_SECTION = """
-Form 1099-DA Digital Asset Proceeds
-BTC proceeds 100.00 cost 0.00
+Form 1099-DA
+Digital Asset Proceeds
+Proceeds from Broker and Barter Exchange Transactions
+SHORT TERM TRANSACTIONS FOR COVERED TAX LOTS
+Report on Form 8949, Part I with Box A checked.
+BTC / CUSIP: 000000000 / Symbol: BTC
+06/02/26 1.000 100.00 01/05/26 0.00 ... 100.00 Sale
+Security total: 100.00
 """
 
 
 F2_LOTS = [
     "SHORT TERM TRANSACTIONS FOR NONCOVERED TAX LOTS",
-    "Report on Form 8949, Part I with Box B checked.",
-    "DDD / CUSIP: 111111111 / Symbol: DDD",
+    "Report on Form 8949, Part I with Box B checked. Basis is NOT provided to the IRS.",
+    "DDD CORP / CUSIP: 111111111 / Symbol: DDD",
     "06/02/26 10.000 1,000.00 02/02/26 ... ... 1,000.00 Sale",
     "Security total: 1,000.00",
     "SHORT TERM TRANSACTIONS FOR COVERED TAX LOTS",
-    "Report on Form 8949, Part I with Box A checked.",
-    "EEE / CUSIP: 222222222 / Symbol: EEE",
+    "Report on Form 8949, Part I with Box A checked. Basis is provided to the IRS.",
+    "EEE CORP / CUSIP: 222222222 / Symbol: EEE",
     "06/02/26 10.000 900.00 03/02/26 0.00 ... 900.00 Sale",
     "Security total: 900.00",
-    "GGG / CUSIP: 444444444 / Symbol: GGG",
+    "GGG CORP / CUSIP: 444444444 / Symbol: GGG",
     "06/02/26 1.000 120.00 03/02/26 100.00 ... 20.00 Sale",
     "Security total: 120.00",
     "LONG TERM TRANSACTIONS FOR NONCOVERED TAX LOTS",
-    "Report on Form 8949, Part II with Box E checked.",
-    "FFF / CUSIP: 333333333 / Symbol: FFF",
+    "Report on Form 8949, Part II with Box E checked. Basis is NOT provided to the IRS.",
+    "FFF CORP / CUSIP: 333333333 / Symbol: FFF",
     "06/02/26 2.000 300.00 01/05/24 0.00 ... 300.00 Sale",
     "Security total: 300.00",
 ]
@@ -114,7 +131,7 @@ def aggregate_pdf_bytes() -> bytes:
     lots = [
         "SHORT TERM TRANSACTIONS FOR NONCOVERED TAX LOTS",
         "Report on Form 8949, Part I with Box B checked.",
-        "HHH / CUSIP: 555555555 / Symbol: HHH",
+        "HHH CORP / CUSIP: 555555555 / Symbol: HHH",
         "06/02/26 10.000 1,000.00 Various ... ... 1,000.00 Total of 3 transactions",
         "Security total: 1,000.00",
     ]

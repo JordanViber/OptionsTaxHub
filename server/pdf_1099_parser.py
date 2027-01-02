@@ -315,12 +315,19 @@ def split_1099b_text(text: str) -> tuple[str, bool]:
     if proceeds_before and proceeds_before.start() < da.start():
         return text[: da.start()], True
     if proceeds_after:
+        after = text[da.end() :]
         resume = re.search(
-            r"Enclosed is your|Total Short-term|Proceeds from Broker",
-            text[da.end() :],
+            r"Enclosed is your|Total Short-term",
+            after,
             re.IGNORECASE,
         )
-        start = da.end() + resume.start() if resume else proceeds_after.start()
+        if resume:
+            start = da.end() + resume.start()
+        else:
+            # A 1099-DA page can repeat the proceeds heading. The 1099-B
+            # section is the later heading when the statement markers are absent.
+            headers = list(_PROCEEDS_SECTION.finditer(after))
+            start = da.end() + headers[-1].start()
         return text[: da.start()] + text[start:], True
     return text[: da.start()], True
 

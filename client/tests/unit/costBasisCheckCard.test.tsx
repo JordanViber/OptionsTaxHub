@@ -162,6 +162,34 @@ describe("CostBasisCheckCard", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("shows the crypto notice and the free flagged count without rows", () => {
+    render(
+      <CostBasisCheckCard
+        filingOpen={false}
+        analysis={analysis({
+          cost_basis_check: {
+            flagged_count: 3,
+            combined_proceeds: 2200,
+            rows: [],
+            da_notice:
+              "This PDF also contains a 1099-DA section. Crypto is not included in this check.",
+          },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("cost-basis-summary")).toHaveTextContent(
+      "3 flagged sales",
+    );
+    expect(screen.getByTestId("cost-basis-summary")).toHaveTextContent(
+      "$2,200.00",
+    );
+    expect(screen.getByTestId("cost-basis-da-notice")).toHaveTextContent(
+      "This PDF also contains a 1099-DA section. Crypto is not included in this check.",
+    );
+    expect(screen.queryByText("BTC")).not.toBeInTheDocument();
+    expect(screen.getByTestId("cost-basis-locked")).toBeInTheDocument();
+  });
+
   it("asks to re-analyze older snapshots without this card data", () => {
     render(
       <CostBasisCheckCard
