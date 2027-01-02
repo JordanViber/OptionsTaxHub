@@ -112,6 +112,7 @@ class _CsvSlice:
         account_label: Optional[str],
         is_short_option: bool,
         long_term: bool,
+        sale_key: int = 0,
     ):
         self.symbol = symbol
         self.description = description
@@ -127,6 +128,7 @@ class _CsvSlice:
         self.account_label = account_label
         self.is_short_option = is_short_option
         self.long_term = long_term
+        self.sale_key = sale_key
 
 
 def _sorted_transactions(transactions: list[Transaction]) -> list[Transaction]:
@@ -150,6 +152,7 @@ def scan_csv_slices(transactions: list[Transaction] | None) -> list[_CsvSlice]:
     if not transactions:
         return []
     slices: list[_CsvSlice] = []
+    sale_key = 0
     grouped: dict[str, list[Transaction]] = defaultdict(list)
     for txn in transactions:
         grouped[txn.account_label or ""].append(txn)
@@ -178,10 +181,9 @@ def scan_csv_slices(transactions: list[Transaction] | None) -> list[_CsvSlice]:
                     TransCode.OEXCS,
                 }
                 remaining_before = None
-                if txn.trans_code in sell_codes or (
-                    txn.trans_code == TransCode.SELL
-                ):
+                if txn.trans_code in sell_codes:
                     remaining_before = round(txn.quantity, 6)
+                    sale_key += 1
                 _process_transaction(
                     txn, open_lots, warnings, unmatched_sells, realized
                 )
@@ -204,6 +206,7 @@ def scan_csv_slices(transactions: list[Transaction] | None) -> list[_CsvSlice]:
                             account_label=event.account_label,
                             is_short_option=txn.trans_code == TransCode.BTC,
                             long_term=event.is_long_term,
+                            sale_key=sale_key,
                         )
                     )
                 if remaining_before is not None:
@@ -229,6 +232,7 @@ def scan_csv_slices(transactions: list[Transaction] | None) -> list[_CsvSlice]:
                                 account_label=txn.account_label,
                                 is_short_option=False,
                                 long_term=False,
+                                sale_key=sale_key,
                             )
                         )
     return slices
@@ -298,35 +302,13 @@ def _csv_gap_covered_by_1099(
         same_sale = [
             other
             for other in year_slices
-            if other.symbol.upper() == item.symbol.upper()
-            and (other.account_label or "") == (item.account_label or "")
-            and other.sale_date == item.sale_date
+            if other.sale_key == item.sale_key
         ]
-        if _slice_in_matching_subset(lot, same_sale, item):
-            return True
-    return False
-
-
-def _slice_in_matching_subset(
-    lot: Form1099BLot,
-    candidates: list[_CsvSlice],
-    item: _CsvSlice,
-) -> bool:
-    """True when some same-day subset matches the 1099 lot and includes item."""
-    if not candidates or len(candidates) > 12:
-        return False
-    target_qty = float(lot.quantity)
-    for mask in range(1, 1 << len(candidates)):
-        chosen = [
-            candidate
-            for index, candidate in enumerate(candidates)
-            if mask & (1 << index)
-        ]
-        if item not in chosen:
-            continue
-        qty = sum(candidate.quantity for candidate in chosen)
-        proceeds = sum(candidate.proceeds for candidate in chosen)
-        if abs(qty - target_qty) <= QTY_EPS and _cents_close(proceeds, lot.proceeds):
+        qty = sum(other.quantity for other in same_sale)
+        proceeds = sum(other.proceeds for other in same_sale)
+        if abs(float(lot.quantity) - qty) <= QTY_EPS and _cents_close(
+            lot.proceeds, proceeds
+        ):
             return True
     return False
 

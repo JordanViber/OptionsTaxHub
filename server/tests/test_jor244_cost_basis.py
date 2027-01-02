@@ -464,6 +464,49 @@ def test_unpaid_and_guest_and_other_user_raw_bodies_hide_rows(monkeypatch):
     main.app.dependency_overrides[get_current_user] = mock_user
 
 
+def test_foreign_history_cannot_overwrite_another_users_live_check(monkeypatch):
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_owner", "test-user-123")
+    before = json.dumps(PACKET_STORE[analysis_id]["cost_basis_check"], sort_keys=True)
+    row_id = PACKET_STORE[analysis_id]["cost_basis_check"]["rows"][0]["row_id"]
+
+    def attacker_history(requested_id, user_id):
+        if user_id != "other-user" or requested_id != analysis_id:
+            return None
+        return {
+            "id": "attacker-row",
+            "user_id": "other-user",
+            "result": {
+                "analysis_id": analysis_id,
+                "sample_run": True,
+                "tax_profile": {"tax_year": 2026},
+                "cost_basis_check": PACKET_STORE[analysis_id]["cost_basis_check"],
+            },
+        }
+
+    monkeypatch.setattr(main, "get_analysis_by_id", attacker_history)
+    monkeypatch.setattr(main, "is_packet_paid", lambda *a, **k: True)
+    main.app.dependency_overrides[get_optional_user] = lambda: "other-user"
+    main.app.dependency_overrides[get_current_user] = lambda: "other-user"
+    detail = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+    posted = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": row_id, "kind": "csv"},
+    )
+    pdf = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.pdf")
+    main.app.dependency_overrides[get_optional_user] = mock_user
+    main.app.dependency_overrides[get_current_user] = mock_user
+    assert detail.status_code == 404
+    assert posted.status_code == 404
+    assert pdf.status_code == 404
+    assert "DDD" not in detail.text
+    assert "column_e_basis" not in posted.text
+    assert b"DDD" not in pdf.content
+    after = json.dumps(PACKET_STORE[analysis_id]["cost_basis_check"], sort_keys=True)
+    assert after == before
+
+
 def test_2025_unlock_does_not_open_2026_run(monkeypatch):
     body = _analyze("jor244-f1.csv").json()
     analysis_id = body["analysis_id"]
@@ -1053,6 +1096,81 @@ def test_zero_basis_slice_and_remainder_stay_one_1099_item():
     assert len(ccc) == 1
     assert ccc[0].row_id.startswith("1099:")
     assert ccc[0].quantity == pytest.approx(6)
+
+
+def test_same_day_subset_does_not_hide_an_unrelated_gap():
+    csv_text = (
+        "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+        "08/01/2026,08/01/2026,08/02/2026,CCC,CCC Corp,Buy,4,5.00,-20.00\n"
+        "08/03/2026,08/03/2026,08/04/2026,CCC,CCC Corp,Sell,6,8.00,48.00\n"
+        "08/03/2026,08/04/2026,08/04/2026,CCC,CCC Corp,Sell,2,8.00,16.00\n"
+    )
+    _lots, transactions, _warnings, realized = parse_csv(csv_text)
+    supplemental = Supplemental1099Summary(
+        tax_year=2026,
+        lots=[
+            Form1099BLot(
+                symbol="CCC",
+                quantity=6,
+                date_sold=date(2026, 8, 4),
+                proceeds=48,
+                cost_basis=None,
+                cost_basis_blank=True,
+                form_8949_box="B",
+            )
+        ],
+    )
+    check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized,
+        supplemental=supplemental,
+        tax_year=2026,
+    )
+    ccc = [row for row in check.rows if row.symbol == "CCC"]
+    assert len(ccc) == 2
+    assert any(row.row_id.startswith("1099:") and row.quantity == pytest.approx(6) for row in ccc)
+    csv_rows = [row for row in ccc if row.row_id.startswith("csv:")]
+    assert len(csv_rows) == 1
+    assert csv_rows[0].quantity == pytest.approx(2)
+    assert csv_rows[0].proceeds == pytest.approx(16)
+
+
+def test_large_same_day_sale_does_not_duplicate_the_covered_remainder():
+    buys = "".join(
+        f"08/01/2026,08/01/2026,08/02/2026,CCC,CCC Corp,Buy,1,5.00,-5.00\n"
+        for _ in range(13)
+    )
+    csv_text = (
+        "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+        + buys
+        + "08/03/2026,08/03/2026,08/04/2026,CCC,CCC Corp,Sell,14,8.00,112.00\n"
+    )
+    _lots, transactions, _warnings, realized = parse_csv(csv_text)
+    supplemental = Supplemental1099Summary(
+        tax_year=2026,
+        lots=[
+            Form1099BLot(
+                symbol="CCC",
+                quantity=14,
+                date_sold=date(2026, 8, 4),
+                proceeds=112,
+                cost_basis=None,
+                cost_basis_blank=True,
+                form_8949_box="B",
+            )
+        ],
+    )
+    check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized,
+        supplemental=supplemental,
+        tax_year=2026,
+    )
+    ccc = [row for row in check.rows if row.symbol == "CCC"]
+    assert len(ccc) == 1
+    assert ccc[0].row_id.startswith("1099:")
+    assert ccc[0].quantity == pytest.approx(14)
+    assert not any(row.row_id.startswith("csv:") for row in ccc)
 
 
 def test_same_day_unmatched_sale_stays_flagged_beside_a_covered_remainder():

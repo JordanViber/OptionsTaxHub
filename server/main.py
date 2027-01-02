@@ -3219,11 +3219,9 @@ def _cost_basis_access_payload(analysis_id: str, record: dict | None) -> dict:
 
 
 def _load_cost_basis_payload(analysis_id: str, user_id: str) -> tuple[dict, CostBasisCheck]:
-    record = (
-        PACKET_STORE.get(analysis_id)
-        if packet_store_belongs_to_user(analysis_id, user_id)
-        else None
-    )
+    if not packet_store_belongs_to_user(analysis_id, user_id):
+        raise HTTPException(status_code=404, detail="Analysis not found")
+    record = PACKET_STORE.get(analysis_id)
     if isinstance(record, dict):
         check = _check_from_payload({"cost_basis_check": record.get("cost_basis_check")})
         if check is not None:
@@ -3266,12 +3264,14 @@ def _authorize_cost_basis_detail(
     payload: dict,
     check: CostBasisCheck,
 ) -> None:
+    if not packet_store_belongs_to_user(analysis_id, user_id):
+        raise HTTPException(status_code=404, detail="Analysis not found")
     sample = bool(payload.get("sample_run"))
     if sample:
         return
     if not user_id:
         raise HTTPException(status_code=401, detail="Sign in to open this cost basis check.")
-    if not packet_store_belongs_to_user(analysis_id, user_id):
+    if PACKET_STORE.get(analysis_id) is None:
         record = get_analysis_by_id(analysis_id, user_id) if user_id else None
         if not record:
             raise HTTPException(status_code=404, detail="Analysis not found")
@@ -3293,7 +3293,7 @@ def _authorize_cost_basis_detail(
 def _store_cost_basis_check(analysis_id: str, user_id: str, check: CostBasisCheck) -> None:
     dumped = check.model_dump(mode="json")
     rec = PACKET_STORE.get(analysis_id)
-    if isinstance(rec, dict):
+    if isinstance(rec, dict) and packet_store_belongs_to_user(analysis_id, user_id):
         rec["cost_basis_check"] = dumped
     if not user_id:
         return
