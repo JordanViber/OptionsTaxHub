@@ -790,6 +790,57 @@ def test_paid_reload_reads_snapshot_when_history_rows_are_redacted(monkeypatch):
     assert "Re-analyze" not in response.text
 
 
+def test_paid_reload_prefers_corrected_history_over_a_stale_snapshot(monkeypatch):
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_stale", "test-user-123")
+    stale = PACKET_STORE[analysis_id]["cost_basis_check"]
+    rows = {row["symbol"]: row for row in stale["rows"]}
+    corrected = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": rows["DDD"]["row_id"], "kind": "csv"},
+    ).json()["cost_basis_check"]
+    PACKET_STORE.pop(analysis_id)
+    monkeypatch.setattr(
+        main,
+        "get_analysis_by_id",
+        lambda *a, **k: {
+            "result": {
+                "sample_run": False,
+                "tax_profile": {"tax_year": 2026},
+                "cost_basis_check": corrected,
+            }
+        },
+    )
+    monkeypatch.setattr(
+        main,
+        "list_packet_snapshots_for_identity",
+        lambda *a, **k: (
+            [
+                {
+                    "packet_payload": {
+                        "analysis_id": analysis_id,
+                        "analysis_tax_year": 2026,
+                        "sample_run": False,
+                        "cost_basis_check": stale,
+                    },
+                    "tax_year": 2026,
+                }
+            ],
+            True,
+        ),
+    )
+    monkeypatch.setattr(main, "is_packet_paid", lambda *a, **k: True)
+    response = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+    assert response.status_code == 200, response.text
+    ddd = next(
+        row
+        for row in response.json()["cost_basis_check"]["rows"]
+        if row["symbol"] == "DDD"
+    )
+    assert ddd["column_e_basis"] == pytest.approx(700)
+
+
 def test_clear_restores_the_original_acquisition_date():
     body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
     analysis_id = body["analysis_id"]
@@ -897,6 +948,38 @@ def test_partial_1099_sale_does_not_duplicate_the_csv_remainder():
     ccc = [row for row in check.rows if row.symbol == "CCC"]
     assert len(ccc) == 1
     assert ccc[0].quantity == pytest.approx(6)
+
+
+def test_nearby_1099_lot_does_not_hide_a_different_csv_gap():
+    csv_text = (
+        "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+        "08/03/2026,08/03/2026,08/04/2026,CCC,CCC Corp,Sell,2,8.00,16.00\n"
+    )
+    _lots, transactions, _warnings, realized = parse_csv(csv_text)
+    supplemental = Supplemental1099Summary(
+        tax_year=2026,
+        lots=[
+            Form1099BLot(
+                symbol="CCC",
+                quantity=6,
+                date_sold=date(2026, 8, 5),
+                proceeds=48,
+                cost_basis=100,
+                cost_basis_blank=False,
+                form_8949_box="A",
+            )
+        ],
+    )
+    check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized,
+        supplemental=supplemental,
+        tax_year=2026,
+    )
+    ccc = [row for row in check.rows if row.symbol == "CCC"]
+    assert len(ccc) == 1
+    assert ccc[0].quantity == pytest.approx(2)
+    assert ccc[0].reason == "Purchase not in your CSV"
 
 
 def test_csv_basis_offer_requires_a_matching_sale_date():

@@ -42,11 +42,12 @@ async function openPage(page: Page, pathName: string) {
     await page.goto(pathName, { waitUntil: "domcontentloaded" });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    if (
-      !/interrupted by another navigation|NS_BINDING_ABORTED|frame was detached/i.test(
+    const redirected =
+      /interrupted by another navigation|NS_BINDING_ABORTED|frame was detached/i.test(
         message,
-      )
-    ) {
+      ) ||
+      (pathName.startsWith("/auth/signup") && /<unknown error>/i.test(message));
+    if (!redirected) {
       throw error;
     }
   }

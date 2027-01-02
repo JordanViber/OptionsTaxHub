@@ -274,6 +274,46 @@ def _reason_for_lot(lot: Form1099BLot) -> str:
     return "$0.00 on your 1099-B"
 
 
+def _dates_near(lot: Form1099BLot, slice_: _CsvSlice) -> bool:
+    sold = lot.date_sold
+    if sold is None:
+        return False
+    return any(
+        candidate and abs((candidate - sold).days) <= 2
+        for candidate in (slice_.settle_date, slice_.sale_date)
+    )
+
+
+def _csv_gap_covered_by_1099(
+    item: _CsvSlice,
+    lots: list[Form1099BLot],
+    year_slices: list[_CsvSlice],
+) -> bool:
+    """True when a same-year 1099 lot already represents this CSV gap."""
+    for lot in lots:
+        if (lot.symbol or "").upper() != item.symbol.upper():
+            continue
+        if not _dates_near(lot, item):
+            continue
+        if abs(float(lot.quantity) - float(item.quantity)) <= QTY_EPS and _cents_close(
+            lot.proceeds, item.proceeds
+        ):
+            return True
+        if item.quantity + QTY_EPS >= float(lot.quantity):
+            continue
+        matched_qty = sum(
+            other.quantity
+            for other in year_slices
+            if other is not item
+            and other.symbol.upper() == item.symbol.upper()
+            and not other.unmatched
+            and _dates_near(lot, other)
+        )
+        if abs(matched_qty + item.quantity - float(lot.quantity)) <= QTY_EPS:
+            return True
+    return False
+
+
 def _same_sale(
     lot: Form1099BLot,
     slice_: _CsvSlice,
@@ -593,21 +633,8 @@ def build_cost_basis_check(
             continue
         if not item.unmatched and not item.zero_basis:
             continue
-        if lots:
-            # Same-year 1099 already listed the sale; skip leftover CSV gap.
-            paired = False
-            for lot in lots:
-                if (lot.symbol or "").upper() != item.symbol.upper():
-                    continue
-                sold = lot.date_sold
-                if sold is None or any(
-                    candidate and abs((candidate - sold).days) <= 2
-                    for candidate in (item.settle_date, item.sale_date)
-                ):
-                    paired = True
-                    break
-            if paired:
-                continue
+        if lots and _csv_gap_covered_by_1099(item, lots, year_slices):
+            continue
         assumed = _assumed_box(item.purchase_date, item.sale_date)
         reason = (
             "Purchase not in your CSV" if item.unmatched else "Purchase recorded at $0"

@@ -3242,6 +3242,12 @@ def _load_cost_basis_payload(analysis_id: str, user_id: str) -> tuple[dict, Cost
                     "sample_run": bool(result.get("sample_run")),
                     "cost_basis_check": result.get("cost_basis_check"),
                 }
+        if (
+            history_payload is not None
+            and history_check is not None
+            and history_check.rows
+        ):
+            return history_payload, history_check
         rows, lookup_ok = list_packet_snapshots_for_identity(analysis_id, user_id)
         if lookup_ok:
             for row in rows:
