@@ -1,0 +1,728 @@
+"""JOR-244 missing-basis check, blank vs zero basis, totals, and gating."""
+
+from __future__ import annotations
+
+import json
+from io import BytesIO
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from pypdf import PdfReader
+
+import db
+import main
+from auth import get_current_user, get_current_user_with_token, get_optional_user
+from cost_basis_check import apply_row_values
+from cost_basis_worksheet import render_worksheet_csv
+from models import CostBasisCheck, CostBasisCheckRow, CostBasisCorrection
+from pdf_1099_parser import extract_1099b_lots, extract_text_from_pdf, parse_robinhood_1099_pdf
+from year_close_packet import PACKET_STORE, get_payload, mark_paid, render_packet_pdf, reset_packet_store
+
+from tests.jor244_pdf import (
+    aggregate_pdf_bytes,
+    f2_da_pdf_bytes,
+    f2_pdf_bytes,
+    option_pdf_bytes,
+    prior_year_pdf_bytes,
+)
+
+REPO = Path(__file__).resolve().parents[2]
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+SAMPLE_CSV = REPO / "client" / "public" / "sample-robinhood-transactions.csv"
+SAMPLE_PDF = REPO / "client" / "public" / "sample-robinhood-1099-2026.pdf"
+JOR206_TAXABLE_COUNT = 1
+JOR206_TAXABLE_NET = -100.0
+
+
+def mock_user() -> str:
+    return "test-user-123"
+
+
+main.app.dependency_overrides[get_current_user] = mock_user
+main.app.dependency_overrides[get_optional_user] = mock_user
+main.app.dependency_overrides[get_current_user_with_token] = lambda: (
+    "test-user-123",
+    "token",
+)
+client = TestClient(main.app)
+
+
+@pytest.fixture(autouse=True)
+def _isolate(monkeypatch):
+    monkeypatch.setattr(db, "get_supabase", lambda: None)
+    monkeypatch.setattr(main, "get_supabase", lambda: None)
+    monkeypatch.setattr(
+        "main.fetch_current_prices",
+        lambda symbols, fb=None, allow_network=True: ({}, []),
+    )
+    monkeypatch.setattr(
+        "main.fetch_option_prices",
+        lambda labels, fb=None, allow_network=True: ({}, []),
+    )
+    monkeypatch.setattr("main.prepare_positions_for_ai", lambda lots: [])
+    monkeypatch.setattr("main._save_history_best_effort", lambda *a, **k: None)
+    reset_packet_store()
+    yield
+    reset_packet_store()
+
+
+def _analyze(csv_name: str, pdf_bytes: bytes | None = None, pdf_name: str = "1099.pdf"):
+    files = {
+        "file": (csv_name, (FIXTURES / csv_name).read_bytes(), "text/csv"),
+    }
+    if pdf_bytes is not None:
+        files["supplemental_1099"] = (pdf_name, pdf_bytes, "application/pdf")
+    response = client.post(
+        "/api/portfolio/analyze?filing_status=single&estimated_income=75000&tax_year=2026",
+        files=files,
+    )
+    assert response.status_code == 200, response.text
+    return response
+
+
+def test_f2_parser_keeps_blank_distinct_from_zero_through_pdf_extraction():
+    pdf_bytes = f2_pdf_bytes()
+    text = extract_text_from_pdf(pdf_bytes)
+    assert "Proceeds from Broker and Barter Exchange Transactions" in text
+    lots = extract_1099b_lots(text)
+    by_symbol = {lot.symbol: lot for lot in lots}
+    assert set(by_symbol) == {"DDD", "EEE", "FFF", "GGG"}
+    assert by_symbol["DDD"].cost_basis is None
+    assert by_symbol["DDD"].cost_basis_blank is True
+    assert by_symbol["EEE"].cost_basis == pytest.approx(0.0)
+    assert by_symbol["EEE"].cost_basis_blank is False
+    assert by_symbol["FFF"].cost_basis == pytest.approx(0.0)
+    assert by_symbol["GGG"].cost_basis == pytest.approx(100.0)
+    dumped = parse_robinhood_1099_pdf(pdf_bytes, filename="f2.pdf").model_dump(mode="json")
+    dumped_by = {lot["symbol"]: lot for lot in dumped["lots"]}
+    assert dumped_by["DDD"]["cost_basis"] is None
+    assert dumped_by["EEE"]["cost_basis"] == 0.0
+    assert dumped_by["GGG"]["cost_basis"] == 100.0
+    body = _analyze("jor244-f2.csv", pdf_bytes).json()
+    stored_rows = {
+        row["symbol"]: row
+        for row in PACKET_STORE[body["analysis_id"]]["cost_basis_check"]["rows"]
+    }
+    assert stored_rows["DDD"]["reported_basis"] is None
+    assert stored_rows["DDD"]["reported_basis_blank"] is True
+    assert stored_rows["EEE"]["reported_basis"] == 0.0
+    assert stored_rows["EEE"]["reported_basis_blank"] is False
+    assert "GGG" not in stored_rows
+
+
+def test_f1_csv_only_flags_bbb_and_partial_ccc():
+    body = _analyze("jor244-f1.csv").json()
+    check = body["cost_basis_check"]
+    assert check["flagged_count"] == 2
+    assert check["combined_proceeds"] == pytest.approx(116.0)
+    assert check["rows"] == []
+    raw = json.dumps(body)
+    assert "Purchase not in your CSV" not in raw
+    assert '"rows": []' in raw or check["rows"] == []
+
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_jor244", "test-user-123")
+    paid = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+    assert paid.status_code == 200
+    rows = paid.json()["cost_basis_check"]["rows"]
+    by_symbol = {row["symbol"]: row for row in rows}
+    assert set(by_symbol) == {"BBB", "CCC"}
+    assert by_symbol["BBB"]["quantity"] == pytest.approx(5)
+    assert by_symbol["BBB"]["proceeds"] == pytest.approx(100)
+    assert by_symbol["BBB"]["reason"] == "Purchase not in your CSV"
+    assert by_symbol["BBB"]["column_e_basis"] is None
+    assert by_symbol["BBB"]["gain_loss"] is None
+    assert by_symbol["CCC"]["quantity"] == pytest.approx(2)
+    assert by_symbol["CCC"]["proceeds"] == pytest.approx(16)
+    assert "AAA" not in by_symbol
+    assert by_symbol["BBB"]["form_8949_box"] in {"A", "D"}
+    assert by_symbol["BBB"]["box_assumed"] is True
+
+
+def test_zero_purchase_is_flagged_and_can_be_confirmed():
+    body = _analyze("jor244-zero-buy.csv").json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_jor244", "test-user-123")
+    rows = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+    ).json()["cost_basis_check"]["rows"]
+    assert len(rows) == 1
+    assert rows[0]["reason"] == "Purchase recorded at $0"
+    confirmed = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": rows[0]["row_id"], "kind": "confirm_zero"},
+    )
+    assert confirmed.status_code == 200
+    row = confirmed.json()["cost_basis_check"]["rows"][0]
+    assert row["column_e_basis"] == 0.0
+    assert row["unresolved"] is False
+
+
+def test_ira_and_open_lots_do_not_flag():
+    taxable = (FIXTURES / "jor206-taxable.csv").read_bytes()
+    ira = (FIXTURES / "jor206-ira.csv").read_bytes()
+    response = client.post(
+        "/api/portfolio/analyze?tax_year=2026",
+        files=[
+            ("file", ("jor206-taxable.csv", taxable, "text/csv")),
+            ("extra_files", ("jor206-ira.csv", ira, "text/csv")),
+            ("account_labels", (None, "individual")),
+            ("account_labels", (None, "ira_traditional")),
+        ],
+    )
+    assert response.status_code == 200, response.text
+    check = response.json()["cost_basis_check"]
+    assert check["flagged_count"] == 0
+    assert response.json()["summary"]["realized_summary"]["total_net"] == pytest.approx(-100)
+    assert response.json()["summary"]["realized_summary"]["transactions_count"] == 1
+
+
+def test_f2_card_flags_blank_and_zero_not_nonzero():
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    lots = body["supplemental_1099"]["lots"]
+    # unpaid analyze strips lots
+    assert lots == []
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_f2", "test-user-123")
+    paid = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check").json()
+    rows = paid["cost_basis_check"]["rows"]
+    by_symbol = {row["symbol"]: row for row in rows}
+    assert set(by_symbol) == {"DDD", "EEE", "FFF"}
+    assert by_symbol["DDD"]["reason"] == "Blank on your 1099-B"
+    assert by_symbol["DDD"]["reported_basis"] is None
+    assert by_symbol["EEE"]["reason"] == "$0.00 on your 1099-B"
+    assert by_symbol["EEE"]["reported_basis"] == 0.0
+    assert by_symbol["FFF"]["reason"] == "$0.00 on your 1099-B"
+    assert by_symbol["DDD"]["offer_csv_basis"] is True
+    assert by_symbol["EEE"]["offer_csv_basis"] is True
+    assert by_symbol["DDD"]["correction"] is None
+
+
+def test_f2_corrections_form_8949_values():
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_f2", "test-user-123")
+    rows = {
+        row["symbol"]: row
+        for row in client.get(
+            f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+        ).json()["cost_basis_check"]["rows"]
+    }
+    ddd = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": rows["DDD"]["row_id"], "kind": "csv"},
+    ).json()["cost_basis_check"]
+    ddd_row = next(row for row in ddd["rows"] if row["symbol"] == "DDD")
+    assert ddd_row["form_8949_box"] == "B"
+    assert ddd_row["column_e_basis"] == pytest.approx(700)
+    assert ddd_row["adjustment_code"] == ""
+    assert ddd_row["adjustment_amount"] == pytest.approx(0)
+    assert ddd_row["reported_basis"] is None
+
+    eee = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": rows["EEE"]["row_id"], "kind": "csv"},
+    ).json()["cost_basis_check"]
+    eee_row = next(row for row in eee["rows"] if row["symbol"] == "EEE")
+    assert eee_row["form_8949_box"] == "A"
+    assert eee_row["column_e_basis"] == pytest.approx(0)
+    assert eee_row["adjustment_code"] == "B"
+    assert eee_row["adjustment_amount"] == pytest.approx(-500)
+    assert eee_row["gain_loss"] == pytest.approx(400)
+
+    fff = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={
+            "row_id": rows["FFF"]["row_id"],
+            "kind": "manual",
+            "total_basis": "250.00",
+            "date_acquired": "2024-01-05",
+        },
+    ).json()["cost_basis_check"]
+    fff_row = next(row for row in fff["rows"] if row["symbol"] == "FFF")
+    assert fff_row["form_8949_box"] == "E"
+    assert fff_row["column_e_basis"] == pytest.approx(250)
+
+
+def test_manual_entry_rejects_invalid_values():
+    body = _analyze("jor244-f1.csv").json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_f1", "test-user-123")
+    row = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+    ).json()["cost_basis_check"]["rows"][0]
+    for payload, needle in (
+        ({"total_basis": "-1", "date_acquired": "2026-01-01"}, "negative"),
+        ({"total_basis": "abc", "date_acquired": "2026-01-01"}, "numeric"),
+        ({"total_basis": "", "date_acquired": "2026-01-01"}, "total basis"),
+        ({"total_basis": "10", "date_acquired": "2026-12-31"}, "after the sale"),
+        ({"total_basis": "0", "date_acquired": "2026-01-01"}, "Confirm $0"),
+    ):
+        response = client.post(
+            f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+            json={"row_id": row["row_id"], "kind": "manual", **payload},
+        )
+        assert response.status_code == 400
+        assert needle.lower() in response.json()["detail"].lower()
+
+
+def test_aggregate_row_is_review_needed_and_not_dropped():
+    csv = (
+        "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+        "06/01/2026,06/01/2026,06/02/2026,HHH,HHH Corp,Sell,10,100.00,1000.00\n"
+    )
+    response = client.post(
+        "/api/portfolio/analyze?tax_year=2026",
+        files={
+            "file": ("hhh.csv", csv, "text/csv"),
+            "supplemental_1099": ("agg.pdf", aggregate_pdf_bytes(), "application/pdf"),
+        },
+    )
+    assert response.status_code == 200, response.text
+    analysis_id = response.json()["analysis_id"]
+    mark_paid(analysis_id, "cs_test_agg", "test-user-123")
+    rows = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+    ).json()["cost_basis_check"]["rows"]
+    assert len(rows) == 1
+    assert rows[0]["symbol"] == "HHH"
+    assert rows[0]["review_needed"] is True
+    assert rows[0]["offer_csv_basis"] is False
+
+
+def test_combined_da_pdf_matches_1099b_only_in_both_orders():
+    only = _analyze("jor244-f2.csv", f2_pdf_bytes(), "f2.pdf").json()
+    after = _analyze("jor244-f2.csv", f2_da_pdf_bytes(da_first=False), "da-after.pdf").json()
+    before = _analyze("jor244-f2.csv", f2_da_pdf_bytes(da_first=True), "da-before.pdf").json()
+    for body in (after, before):
+        assert body["supplemental_1099"]["short_term_proceeds"] == only["supplemental_1099"]["short_term_proceeds"]
+        assert body["supplemental_1099"]["short_term_cost_basis"] == only["supplemental_1099"]["short_term_cost_basis"]
+        assert body["supplemental_1099"]["long_term_proceeds"] == only["supplemental_1099"]["long_term_proceeds"]
+        assert body["supplemental_1099"]["short_term_proceeds"] == pytest.approx(2020)
+        assert body["supplemental_1099"]["short_term_cost_basis"] == pytest.approx(100)
+        assert body["summary"]["realized_summary"]["total_net"] == pytest.approx(720)
+        assert body["cost_basis_check"]["flagged_count"] == only["cost_basis_check"]["flagged_count"]
+        assert body["cost_basis_check"]["combined_proceeds"] == only["cost_basis_check"]["combined_proceeds"]
+        assert "1099-DA" in (body["cost_basis_check"].get("da_notice") or "")
+    only_report = only.get("lot_match_report") or {}
+    for body in (after, before):
+        report = body.get("lot_match_report") or {}
+        assert report.get("matched_count") == only_report.get("matched_count")
+        assert report.get("gap_count") == only_report.get("gap_count")
+        assert report.get("unmatched_count") == only_report.get("unmatched_count")
+        only_payload = get_payload(only["analysis_id"]) or {}
+        body_payload = get_payload(body["analysis_id"]) or {}
+        assert body_payload.get("short_term_net_gain") == only_payload.get("short_term_net_gain")
+        assert body_payload.get("export_short_term_net") == only_payload.get("export_short_term_net")
+        assert body_payload.get("export_wash_sale_disallowed") == only_payload.get(
+            "export_wash_sale_disallowed"
+        )
+
+    def paid_rows(body):
+        mark_paid(body["analysis_id"], "cs_test_da", "test-user-123")
+        rows = client.get(
+            f"/api/portfolio/analysis/{body['analysis_id']}/cost-basis-check"
+        ).json()["cost_basis_check"]["rows"]
+        return [
+            (row["symbol"], row["reason"], row["reported_basis"], row["reported_basis_blank"])
+            for row in rows
+        ]
+
+    assert paid_rows(after) == paid_rows(only)
+    assert paid_rows(before) == paid_rows(only)
+
+
+def test_prior_year_1099_is_not_used_for_the_card():
+    body = _analyze("jor244-f2.csv", prior_year_pdf_bytes(), "2025.pdf").json()
+    assert body["cost_basis_check"]["year_mismatch"] is True
+    # CSV gaps still flag because the 2025 form is not a same-year compare.
+    assert body["cost_basis_check"]["csv_only"] is True
+    warnings = " ".join(body.get("warnings") or [])
+    insights = " ".join((body.get("supplemental_1099") or {}).get("insights") or [])
+    assert "tax year" in (warnings + insights).lower() or body["supplemental_1099"]["tax_year"] == 2025
+
+
+def test_existing_sample_and_jor206_totals_unchanged():
+    sample = client.post(
+        "/api/portfolio/analyze?tax_year=2026",
+        files={
+            "file": (
+                "sample-robinhood-transactions.csv",
+                SAMPLE_CSV.read_bytes(),
+                "text/csv",
+            ),
+            "supplemental_1099": (
+                "sample-robinhood-1099-2026.pdf",
+                SAMPLE_PDF.read_bytes(),
+                "application/pdf",
+            ),
+        },
+    )
+    assert sample.status_code == 200, sample.text
+    data = sample.json()
+    form = data["supplemental_1099"]
+    assert form["short_term_wash_sale_disallowed"] == pytest.approx(924)
+    assert form["short_term_net_gain"] == pytest.approx(2699)
+    assert data["summary"]["realized_summary"]["tax_year"] == 2026
+    assert data["summary"]["realized_summary"]["total_net"] == pytest.approx(-924)
+    check = data["cost_basis_check"]
+    assert check["flagged_count"] >= 1
+    rows = check.get("rows") or []
+    spx = next((row for row in rows if row["symbol"] == "SPX"), None)
+    assert spx is not None
+    assert spx["review_needed"] is True
+    assert spx["offer_csv_basis"] is False
+    packet_text = "\n".join(
+        page.extract_text() or ""
+        for page in PdfReader(
+            BytesIO(render_packet_pdf(get_payload(data["analysis_id"])))
+        ).pages
+    )
+    assert "924" in packet_text
+
+    taxable = _analyze("jor206-taxable.csv").json()
+    taxable_realized = taxable["summary"]["realized_summary"]
+    assert taxable_realized["transactions_count"] == JOR206_TAXABLE_COUNT
+    assert taxable_realized["total_net"] == pytest.approx(JOR206_TAXABLE_NET)
+    ira = client.post(
+        "/api/portfolio/analyze?tax_year=2026",
+        files=[
+            ("file", ("jor206-ira.csv", (FIXTURES / "jor206-ira.csv").read_bytes(), "text/csv")),
+            ("account_labels", (None, "ira_traditional")),
+        ],
+    ).json()
+    assert ira["cost_basis_check"]["flagged_count"] == 0
+    assert ira["summary"]["realized_summary"]["transactions_count"] == 0
+
+
+def test_unpaid_and_guest_and_other_user_raw_bodies_hide_rows(monkeypatch):
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    raw = json.dumps(body)
+    check = body["cost_basis_check"]
+    assert check["flagged_count"] == 3
+    assert check["rows"] == []
+    assert "Blank on your 1099-B" not in raw
+    assert check.get("rows") == []
+    assert "csv_total_basis" not in raw
+    assert "column_e_basis" not in raw
+
+    unpaid = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+    assert unpaid.status_code in {401, 403, 404}
+    assert "Blank on your 1099-B" not in unpaid.text
+    assert "DDD" not in unpaid.text
+
+    unpaid_fix = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": "x", "kind": "csv"},
+    )
+    assert unpaid_fix.status_code in {401, 403, 404}
+    assert "column_e_basis" not in unpaid_fix.text
+
+    pdf = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.pdf")
+    csv = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.csv")
+    assert pdf.status_code in {401, 403, 404}
+    assert csv.status_code in {401, 403, 404}
+    assert b"DDD" not in pdf.content
+    assert "DDD" not in csv.text
+
+    main.app.dependency_overrides[get_optional_user] = lambda: ""
+    main.app.dependency_overrides[get_current_user] = lambda: ""
+    guest_get = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+    assert guest_get.status_code in {401, 403, 404}
+    assert "Blank on your 1099-B" not in guest_get.text
+    guest_pdf = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.pdf"
+    )
+    assert guest_pdf.status_code in {401, 403, 404}
+    assert b"EEE" not in guest_pdf.content
+
+    main.app.dependency_overrides[get_optional_user] = lambda: "other-user"
+    main.app.dependency_overrides[get_current_user] = lambda: "other-user"
+    other = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+    assert other.status_code in {401, 403, 404}
+    assert "FFF" not in other.text
+    main.app.dependency_overrides[get_optional_user] = mock_user
+    main.app.dependency_overrides[get_current_user] = mock_user
+
+
+def test_2025_unlock_does_not_open_2026_run(monkeypatch):
+    body = _analyze("jor244-f1.csv").json()
+    analysis_id = body["analysis_id"]
+    monkeypatch.setattr(
+        main,
+        "lookup_packet_grant_for_tax_year",
+        lambda user_id, tax_year: ("cs_test_2025", True) if int(tax_year) == 2025 else (None, True),
+    )
+    monkeypatch.setattr(
+        main,
+        "lookup_packet_entitlement_for_tax_year",
+        lambda user_id, tax_year, client=None: (
+            {"packet_session_id": "cs_test_2025"} if int(tax_year) == 2025 else None,
+            True,
+        ),
+    )
+    response = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+    assert response.status_code in {401, 403, 404}
+    assert "BBB" not in response.text
+
+
+def test_worksheet_download_csv_escapes_and_marks_incomplete():
+    body = _analyze("jor244-f1.csv").json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_dl", "test-user-123")
+    csv_response = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.csv"
+    )
+    pdf_response = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.pdf"
+    )
+    assert csv_response.status_code == 200
+    assert pdf_response.status_code == 200
+    assert "2026" in csv_response.headers["content-disposition"]
+    assert "2026" in pdf_response.headers["content-disposition"]
+    text = csv_response.text
+    assert "Spreadsheet for your records" in text
+    assert "Prepared before your 1099-B" in text
+    assert "Unknown" in text
+    assert "unresolved" in text.lower()
+    extracted = "\n".join(
+        page.extract_text() or "" for page in PdfReader(BytesIO(pdf_response.content)).pages
+    )
+    assert "Basis correction worksheet, not a filed Form 8949. Not tax advice." in extracted
+    assert "TurboTax Online" in extracted
+    assert "TurboTax Desktop" in extracted
+    assert "H&R Block" in extracted
+    assert "TXF" not in extracted
+
+
+def test_option_total_basis_is_whole_contract():
+    body = _analyze("jor244-option.csv", option_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_opt", "test-user-123")
+    rows = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+    ).json()["cost_basis_check"]["rows"]
+    assert rows
+    row = rows[0]
+    assert row["is_option"] is True
+    assert row["offer_csv_basis"] is True
+    assert row["csv_total_basis"] == pytest.approx(150.0)
+
+
+def test_blank_zero_and_nonzero_basis_survive_paid_pdf_and_csv():
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_blank", "test-user-123")
+    rows = {
+        row["symbol"]: row
+        for row in client.get(
+            f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+        ).json()["cost_basis_check"]["rows"]
+    }
+    assert rows["DDD"]["reported_basis"] is None
+    assert rows["EEE"]["reported_basis"] == 0.0
+    csv_text = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.csv"
+    ).text
+    ddd_line = next(line for line in csv_text.splitlines() if ",DDD," in line or line.startswith("DDD") or "DDD" in line)
+    eee_line = next(line for line in csv_text.splitlines() if "EEE" in line)
+    assert "Unknown" in ddd_line
+    assert "$0.00" not in ddd_line
+    assert "0.0" in eee_line or "0.00" in eee_line
+    pdf = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.pdf"
+    )
+    extracted = "\n".join(
+        page.extract_text() or "" for page in PdfReader(BytesIO(pdf.content)).pages
+    )
+    assert "Unknown" in extracted
+    assert "$0.00" in extracted
+    assert "GGG" not in extracted
+
+
+def test_guest_analyze_raw_body_hides_flagged_rows():
+    main.app.dependency_overrides[get_optional_user] = lambda: ""
+    main.app.dependency_overrides[get_current_user] = lambda: ""
+    main.reset_guest_analyze_quota()
+    response = client.post(
+        "/api/portfolio/analyze?tax_year=2026",
+        files={
+            "file": (
+                "jor244-f1.csv",
+                (FIXTURES / "jor244-f1.csv").read_bytes(),
+                "text/csv",
+            )
+        },
+    )
+    main.app.dependency_overrides[get_optional_user] = mock_user
+    main.app.dependency_overrides[get_current_user] = mock_user
+    assert response.status_code == 200, response.text
+    raw = response.text
+    check = response.json()["cost_basis_check"]
+    assert check["flagged_count"] == 2
+    assert check["combined_proceeds"] == pytest.approx(116)
+    assert check["rows"] == []
+    assert "Purchase not in your CSV" not in raw
+    assert "column_e_basis" not in raw
+    assert "csv_total_basis" not in raw
+
+
+def test_corrections_persist_on_the_same_run_and_not_a_new_run(monkeypatch):
+    monkeypatch.setattr(main, "_save_history_best_effort", lambda *a, **k: True)
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_persist", "test-user-123")
+    rows = {
+        row["symbol"]: row
+        for row in client.get(
+            f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+        ).json()["cost_basis_check"]["rows"]
+    }
+    client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": rows["DDD"]["row_id"], "kind": "csv"},
+    )
+    again = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check").json()
+    ddd = next(row for row in again["cost_basis_check"]["rows"] if row["symbol"] == "DDD")
+    assert ddd["column_e_basis"] == pytest.approx(700)
+    fresh = _analyze("jor244-f1.csv").json()
+    assert fresh["analysis_id"] != analysis_id
+    assert fresh["cost_basis_check"]["rows"] == []
+    assert "column_e_basis" not in json.dumps(fresh)
+    mark_paid(fresh["analysis_id"], "cs_test_persist2", "test-user-123")
+    fresh_detail = client.get(
+        f"/api/portfolio/analysis/{fresh['analysis_id']}/cost-basis-check"
+    )
+    assert fresh_detail.status_code == 200, fresh_detail.text
+    fresh_rows = fresh_detail.json()["cost_basis_check"]["rows"]
+    assert fresh_rows
+    assert all(row.get("correction") is None for row in fresh_rows)
+    assert "700" not in fresh_detail.text
+
+
+def test_wash_code_bw_and_ambiguous_wash_review():
+    row = CostBasisCheckRow(
+        row_id="eee",
+        symbol="EEE",
+        quantity=10,
+        proceeds=900,
+        form_8949_box="A",
+        reported_basis=0.0,
+        reported_basis_blank=False,
+        wash_amount=50,
+        correction=CostBasisCorrection(kind="csv", total_basis=500),
+    )
+    apply_row_values(row)
+    assert row.adjustment_code == "BW"
+    assert row.adjustment_amount == pytest.approx(-450)
+    assert row.gain_loss == pytest.approx(450)
+    assert row.column_e_basis == pytest.approx(0)
+    ambiguous = CostBasisCheckRow(
+        row_id="amb",
+        symbol="EEE",
+        quantity=10,
+        proceeds=900,
+        form_8949_box="A",
+        reported_basis=0.0,
+        review_needed=True,
+        review_reason="Review needed",
+        wash_amount=None,
+    )
+    apply_row_values(ambiguous)
+    assert ambiguous.gain_loss is None
+    assert ambiguous.unresolved is True
+
+
+def test_csv_formula_text_is_escaped_and_negative_amounts_stay_numeric():
+    check = CostBasisCheck(
+        flagged_count=1,
+        combined_proceeds=100,
+        rows=[
+            CostBasisCheckRow(
+                row_id="x",
+                symbol="BBB",
+                description="=CMD",
+                account="+Taxable",
+                quantity=5,
+                proceeds=100,
+                form_8949_box="A",
+                column_e_basis=40,
+                adjustment_amount=-10,
+                gain_loss=-5,
+                unresolved=False,
+                basis_source="@csv",
+            )
+        ],
+    )
+    text = render_worksheet_csv(check, 2026)
+    assert "'=CMD" in text
+    assert "'+Taxable" in text
+    assert "'@csv" in text
+    assert ",-10" in text or ",-10.0" in text
+    assert ",-5" in text or ",-5.0" in text
+
+
+def test_bbb_only_run_counts_as_a_taxable_sale():
+    body = _analyze("jor244-f1-bbb.csv").json()
+    assert body["cost_basis_check"]["flagged_count"] == 1
+    assert body["cost_basis_check"]["taxable_sale_count"] >= 1
+    assert body["summary"]["realized_summary"]["transactions_count"] == 0
+
+
+def test_history_get_redacts_unpaid_flagged_rows(monkeypatch):
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    stored = {
+        "id": analysis_id,
+        "user_id": "test-user-123",
+        "result": {
+            **body,
+            "analysis_id": analysis_id,
+            "sample_run": False,
+            "cost_basis_check": {
+                "flagged_count": 3,
+                "combined_proceeds": 2200,
+                "rows": [
+                    {
+                        "row_id": "ddd",
+                        "symbol": "DDD",
+                        "reason": "Blank on your 1099-B",
+                        "column_e_basis": 700,
+                        "quantity": 10,
+                        "proceeds": 1000,
+                    }
+                ],
+            },
+        },
+    }
+    monkeypatch.setattr(main, "get_supabase", lambda: object())
+    monkeypatch.setattr(main, "get_analysis_by_id", lambda *a, **k: stored)
+    response = client.get(f"/api/portfolio/analysis/{analysis_id}")
+    assert response.status_code == 200, response.text
+    raw = response.text
+    check = response.json()["result"]["cost_basis_check"]
+    assert check["flagged_count"] == 3
+    assert check["rows"] == []
+    assert "Blank on your 1099-B" not in raw
+    assert "column_e_basis" not in raw
+
+
+def test_guest_correction_and_csv_download_return_no_data():
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    main.app.dependency_overrides[get_optional_user] = lambda: ""
+    main.app.dependency_overrides[get_current_user] = lambda: ""
+    posted = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": "x", "kind": "csv"},
+    )
+    csv = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.csv")
+    main.app.dependency_overrides[get_optional_user] = mock_user
+    main.app.dependency_overrides[get_current_user] = mock_user
+    assert posted.status_code in {401, 403, 404}
+    assert csv.status_code in {401, 403, 404}
+    assert "DDD" not in posted.text
+    assert "EEE" not in csv.text
+    assert "column_e_basis" not in posted.text

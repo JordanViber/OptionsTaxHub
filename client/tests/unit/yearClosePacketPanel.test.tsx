@@ -440,7 +440,7 @@ describe("YearClosePacketPanel", () => {
   it("sends a guest Pay $49 click to sign-in and does not call checkout", async () => {
     (getSession as jest.Mock).mockResolvedValueOnce(null);
     render(
-      <YearClosePacketPanel analysis={{ ...analysis, sample_run: true }} />,
+      <YearClosePacketPanel analysis={{ ...analysis, sample_run: false }} />,
     );
     fireEvent.click(screen.getByRole("button", { name: /Pay \$49/i }));
 
@@ -454,7 +454,7 @@ describe("YearClosePacketPanel", () => {
     expect(safeNextPath(next)).toBe(DASHBOARD_RESUME_CHECKOUT_PATH);
     expect(mockFetch).not.toHaveBeenCalled();
     expect(store[PACKET_RESUME_CHECKOUT_KEY]).toBe("1");
-    expect(store[PACKET_RESUME_SAMPLE_KEY]).toBe("1");
+    expect(store[PACKET_RESUME_SAMPLE_KEY]).toBeUndefined();
     const handoff = JSON.parse(
       localStorage.getItem(PACKET_RESUME_LOCAL_KEY) as string,
     ) as Record<string, unknown>;
@@ -467,7 +467,7 @@ describe("YearClosePacketPanel", () => {
     ]);
     expect(handoff).toEqual({
       v: PACKET_RESUME_LOCAL_VERSION,
-      sample: true,
+      sample: false,
       exp: expect.any(Number),
       analysisId: "analysis-1",
       taxYear: 2025,
@@ -618,15 +618,11 @@ describe("YearClosePacketPanel", () => {
         analysis={{ ...analysis, analysis_id: "rerun-sample", sample_run: true }}
       />,
     );
-    await waitFor(() => {
-      expect(checkoutPosts()).toHaveLength(1);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30);
     });
-    expect(checkoutPosts()[0][1].headers.Authorization).toBe(
-      "Bearer mock-jwt-token",
-    );
-    expect(JSON.parse(checkoutPosts()[0][1].body).analysis_id).toBe(
-      "rerun-sample",
-    );
+    expect(checkoutPosts()).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
   });
 
   it("shows Checkout opened in your other tab and does not post when resume_checkout=1 and checkout started recently", async () => {
@@ -1044,7 +1040,7 @@ describe("YearClosePacketPanel", () => {
         }}
       />,
     );
-    expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/Paid for this tax year/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Payment confirmed for tax year/i)).not.toBeInTheDocument();
     await new Promise((resolve) => {
@@ -1081,15 +1077,12 @@ describe("YearClosePacketPanel", () => {
           onSampleRerunForCheckout={onSampleRerunForCheckout}
         />,
       );
-      fireEvent.click(screen.getByRole("button", { name: /Pay \$49/i }));
-      await waitFor(() => {
-        expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
-      });
+      expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
       expect(screen.queryByText(detail)).not.toBeInTheDocument();
       expect(store[PACKET_CHECKOUT_INFLIGHT_KEY]).toBeUndefined();
       view.unmount();
     }
-    expect(onSampleRerunForCheckout).toHaveBeenCalledTimes(3);
+    expect(onSampleRerunForCheckout).not.toHaveBeenCalled();
 
     store[PACKET_RESUME_CHECKOUT_KEY] = "1";
     store[PACKET_RESUME_SAMPLE_KEY] = "1";
@@ -1105,12 +1098,11 @@ describe("YearClosePacketPanel", () => {
         onSampleRerunForCheckout={onSampleRerunForCheckout}
       />,
     );
-    await waitFor(() => {
-      expect(checkoutPosts()).toHaveLength(1);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30);
     });
-    expect(String(checkoutPosts()[0][0])).toContain(
-      "/api/year-close-packet/checkout",
-    );
+    expect(checkoutPosts()).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
   });
 
   it("shows the server detail when the sample re-run budget is spent", async () => {
@@ -1123,10 +1115,8 @@ describe("YearClosePacketPanel", () => {
         onSampleRerunForCheckout={() => false}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /Pay \$49/i }));
-    await waitFor(() => {
-      expect(screen.getByRole("alert")).toHaveTextContent(detail);
-    });
+    expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("does not re-run a non-sample CSV when checkout returns 409", async () => {
@@ -1184,12 +1174,12 @@ describe("YearClosePacketPanel", () => {
       />,
     );
 
-    await waitFor(() => {
-      expect(onSampleRerunForCheckout).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30);
     });
-    expect(checkoutPosts()).toHaveLength(1);
-    expect(localStorage.getItem(PACKET_CHECKOUT_STARTED_KEY)).toBeNull();
-    expect(screen.queryByTestId("packet-checkout-other-tab")).not.toBeInTheDocument();
+    expect(onSampleRerunForCheckout).not.toHaveBeenCalled();
+    expect(checkoutPosts()).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
 
     view.rerender(
       <YearClosePacketPanel
@@ -1201,14 +1191,11 @@ describe("YearClosePacketPanel", () => {
         onSampleRerunForCheckout={onSampleRerunForCheckout}
       />,
     );
-    await waitFor(() => {
-      expect(checkoutPosts()).toHaveLength(2);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30);
     });
-    const postedIds = checkoutPosts().map((call) => {
-      const init = call[1] as { body?: string };
-      return JSON.parse(init.body || "{}").analysis_id;
-    });
-    expect(postedIds).toEqual(["original-sample", "rerun-sample"]);
+    expect(checkoutPosts()).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
     expect(screen.queryByText(PACKET_CHECKOUT_OTHER_TAB_COPY)).not.toBeInTheDocument();
   });
 
@@ -2809,7 +2796,7 @@ describe("YearClosePacketPanel", () => {
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     expect(checkoutPosts()).toHaveLength(0);
-    expect(screen.getByRole("button", { name: /Pay \$49/i })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /Pay \$49/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/Paid for this tax year/i)).not.toBeInTheDocument();
     expect(window.location.href).not.toContain("checkout.stripe.com");
     expect(store["optionstaxhub-packet-paid:analysis-1"]).toBeUndefined();

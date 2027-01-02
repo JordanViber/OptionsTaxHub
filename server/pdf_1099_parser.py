@@ -20,6 +20,11 @@ from pypdf import PdfReader
 from models import Form1099BLot, Supplemental1099Summary
 
 _NUMBER = r"(?:-?[0-9]{1,3}(?:,[0-9]{3})*\.\d{2}|\([0-9]{1,3}(?:,[0-9]{3})*\.\d{2}\))"
+_COST_TOKEN = rf"(?:{_NUMBER}|\.\.\.)"
+_DA_SECTION = re.compile(
+    r"1099-DA|Form\s+1099-DA|Digital Asset(?:s)? Proceeds",
+    re.IGNORECASE,
+)
 _TOTAL_SHORT_TERM_PATTERN = re.compile(
     rf"Total\s+Short-term\s*(?P<proceeds>{_NUMBER})\s*"
     rf"(?P<cost_basis>{_NUMBER})\s*(?P<market_discount>{_NUMBER})\s*"
@@ -68,7 +73,7 @@ _BROKER_LOT_ROW = re.compile(
     rf"(?P<qty>{_QTY})\s+"
     rf"(?P<proceeds>{_NUMBER})\s+"
     rf"(?P<acquired>Various|\d{{2}}/\d{{2}}/\d{{2,4}})\s+"
-    rf"(?P<cost>{_NUMBER})\s+"
+    rf"(?P<cost>{_COST_TOKEN})\s+"
     rf"(?:(?:(?P<wash>{_NUMBER})\s+W\s+)|\.\.\.\s+)?"
     rf"(?P<gain>{_NUMBER})\s+"
     rf"(?P<info>Option sale|Sale|Total of \d+ transactions)",
@@ -79,6 +84,16 @@ _PROCEEDS_SECTION = re.compile(
     r"Proceeds from Broker and Barter Exchange Transactions",
     re.IGNORECASE,
 )
+
+
+def parse_reported_basis(raw_value: str | None) -> tuple[float | None, bool]:
+    """Return (amount, blank). Blank and '...' stay None; explicit 0.00 stays 0.0."""
+    if raw_value is None:
+        return None, True
+    stripped = raw_value.strip()
+    if not stripped or stripped == "...":
+        return None, True
+    return _parse_money(stripped), False
 
 
 def _parse_money(raw_value: str | None) -> float:
@@ -186,6 +201,7 @@ def _extract_sample_lots(text: str) -> list[Form1099BLot]:
                 date_acquired=_parse_lot_date(match.group("sold")),
                 proceeds=_parse_money(match.group("proceeds")),
                 cost_basis=_parse_money(match.group("cost")),
+                cost_basis_blank=False,
                 wash_sale_disallowed=_parse_money(match.group("wash")),
                 gain_or_loss=round(
                     _parse_money(match.group("proceeds"))
@@ -224,6 +240,7 @@ def _extract_sample_lots(text: str) -> list[Form1099BLot]:
                 date_acquired=_parse_lot_date(head.group("expiry")),
                 proceeds=proceeds,
                 cost_basis=cost,
+                cost_basis_blank=False,
                 wash_sale_disallowed=wash,
                 gain_or_loss=_parse_money(net) if net else round(proceeds - cost + wash, 2),
                 term="short",
@@ -264,6 +281,7 @@ def _extract_broker_1099b_lots(text: str) -> list[Form1099BLot]:
         symbol = (header.group("symbol") or "").upper()
         for row in _BROKER_LOT_ROW.finditer(chunk):
             info = row.group("info")
+            cost_basis, cost_blank = parse_reported_basis(row.group("cost"))
             lots.append(
                 Form1099BLot(
                     symbol=symbol,
@@ -273,7 +291,8 @@ def _extract_broker_1099b_lots(text: str) -> list[Form1099BLot]:
                     date_sold=_parse_lot_date(row.group("sold")),
                     date_acquired=_parse_lot_date(row.group("acquired")),
                     proceeds=_parse_money(row.group("proceeds")),
-                    cost_basis=_parse_money(row.group("cost")),
+                    cost_basis=cost_basis,
+                    cost_basis_blank=cost_blank,
                     wash_sale_disallowed=_parse_money(row.group("wash")),
                     gain_or_loss=_parse_money(row.group("gain")),
                     term=term,
@@ -286,12 +305,33 @@ def _extract_broker_1099b_lots(text: str) -> list[Form1099BLot]:
     return lots
 
 
+def split_1099b_text(text: str) -> tuple[str, bool]:
+    """Return the 1099-B slice and whether a 1099-DA section is also present."""
+    da = _DA_SECTION.search(text)
+    if not da:
+        return text, False
+    proceeds_after = _PROCEEDS_SECTION.search(text, da.end())
+    proceeds_before = _PROCEEDS_SECTION.search(text)
+    if proceeds_before and proceeds_before.start() < da.start():
+        return text[: da.start()], True
+    if proceeds_after:
+        resume = re.search(
+            r"Enclosed is your|Total Short-term|Proceeds from Broker",
+            text[da.end() :],
+            re.IGNORECASE,
+        )
+        start = da.end() + resume.start() if resume else proceeds_after.start()
+        return text[: da.start()] + text[start:], True
+    return text[: da.start()], True
+
+
 def extract_1099b_lots(text: str) -> list[Form1099BLot]:
     """Parse 1099-B lot rows from sample or live Robinhood PDF text."""
-    sample = _extract_sample_lots(text)
+    scoped, _contains_da = split_1099b_text(text)
+    sample = _extract_sample_lots(scoped)
     if sample:
         return sample
-    return _extract_broker_1099b_lots(text)
+    return _extract_broker_1099b_lots(scoped)
 
 
 def _build_insights(
@@ -344,10 +384,11 @@ def parse_robinhood_1099_pdf(
 ) -> Supplemental1099Summary:
     """Parse a Robinhood 1099 PDF into a compact reconciliation summary."""
     text = extract_text_from_pdf(pdf_bytes)
+    scoped, contains_1099_da = split_1099b_text(text)
     tax_year = _extract_tax_year(text)
-    short_term = _extract_term_totals(text, _TOTAL_SHORT_TERM_PATTERN)
-    long_term = _extract_term_totals(text, _TOTAL_LONG_TERM_PATTERN)
-    referenced_symbols = _extract_symbols(text)
+    short_term = _extract_term_totals(scoped, _TOTAL_SHORT_TERM_PATTERN)
+    long_term = _extract_term_totals(scoped, _TOTAL_LONG_TERM_PATTERN)
+    referenced_symbols = _extract_symbols(scoped)
     current_symbols = current_symbols or set()
     matched_symbols = sorted(current_symbols.intersection(referenced_symbols))
     lots = extract_1099b_lots(text)
@@ -375,4 +416,5 @@ def parse_robinhood_1099_pdf(
             long_term_wash_sale_disallowed=long_term["wash_sale_disallowed"],
         ),
         lots=lots,
+        contains_1099_da=contains_1099_da,
     )

@@ -126,6 +126,22 @@ describe("season unlock gate", () => {
     ]);
   });
 
+  it("keeps Unlock 2026 enabled when the only taxable sales are flagged CSV gaps", () => {
+    process.env.NEXT_PUBLIC_SEASON_UNLOCK = "1";
+    const gate = seasonPayGate(
+      analysis({
+        summary: { ...analysis().summary, realized_summary: realized(2026, 0) },
+        cost_basis_check: {
+          flagged_count: 1,
+          combined_proceeds: 100,
+          taxable_sale_count: 1,
+        },
+      }),
+    );
+    expect(gate?.disabled).toBe(false);
+    expect(gate?.hidePay).toBe(false);
+  });
+
   it("uses one line when nothing names another year", () => {
     process.env.NEXT_PUBLIC_SEASON_UNLOCK = "1";
     const gate = seasonPayGate(

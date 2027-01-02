@@ -124,6 +124,19 @@ export function redactUnpaidLotMatch(analysis: PortfolioAnalysis): PortfolioAnal
       : supplemental,
   };
   delete redacted.wash_sale_chains;
+  const check = redacted.cost_basis_check;
+  if (check) {
+    redacted.cost_basis_check = {
+      flagged_count: check.flagged_count,
+      combined_proceeds: check.combined_proceeds,
+      taxable_sale_count: check.taxable_sale_count,
+      rows: [],
+      csv_only: check.csv_only,
+      contains_1099_da: check.contains_1099_da,
+      da_notice: check.da_notice,
+      year_mismatch: check.year_mismatch,
+    };
+  }
   return redacted;
 }
 

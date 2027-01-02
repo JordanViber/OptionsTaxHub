@@ -13,6 +13,7 @@ import type {
   WashSaleChain,
   LotMatchReport,
   HarvestCheck,
+  CostBasisCheck,
 } from "@/lib/types";
 import { getSession } from "./supabase";
 
@@ -733,6 +734,57 @@ export async function fetchWashSaleChains(
     ...(lotMatchReport ? { lotMatchReport } : {}),
     ...(harvestChecks && harvestChecks.length > 0 ? { harvestChecks } : {}),
   };
+}
+
+export async function fetchCostBasisCheck(
+  analysisId: string,
+): Promise<CostBasisCheck | null> {
+  const headers = await getOptionalAuthHeaders();
+  const response = await fetch(
+    apiPath(`/api/portfolio/analysis/${analysisId}/cost-basis-check`),
+    { headers },
+  );
+  if (!response.ok) {
+    return null;
+  }
+  const body = await response.json();
+  return body?.cost_basis_check ?? null;
+}
+
+export async function postCostBasisCorrection(
+  analysisId: string,
+  payload: {
+    row_id: string;
+    kind: string;
+    total_basis?: string;
+    date_acquired?: string;
+  },
+): Promise<CostBasisCheck> {
+  const headers = await getOptionalAuthHeaders();
+  const response = await fetch(
+    apiPath(`/api/portfolio/analysis/${analysisId}/cost-basis-corrections`),
+    {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const detail =
+      typeof body?.detail === "string" ? body.detail : "Could not save that correction.";
+    throw new Error(detail);
+  }
+  return body.cost_basis_check as CostBasisCheck;
+}
+
+export function costBasisWorksheetUrl(
+  analysisId: string,
+  kind: "pdf" | "csv",
+): string {
+  return apiPath(
+    `/api/portfolio/analysis/${analysisId}/cost-basis-worksheet.${kind}`,
+  );
 }
 
 /** Year receipt while SEASON_UNLOCK is on. False on a miss, a guest, or an error. */

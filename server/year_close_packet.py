@@ -1767,6 +1767,7 @@ def _public_packet_payload(payload: dict[str, Any]) -> dict[str, Any]:
     # Display chains are not part of the guest-claim or counts comparison.
     public.pop(WASH_SALE_CHAINS_SNAPSHOT_KEY, None)
     public.pop(HARVEST_CHECKS_SNAPSHOT_KEY, None)
+    public.pop("cost_basis_check", None)
     if "open_lots" in public:
         public["open_lots"] = _compact_open_lots(public.get("open_lots"))
     report = public.get("lot_match_report")

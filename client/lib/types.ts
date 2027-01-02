@@ -236,7 +236,9 @@ export interface Form1099BLot {
   date_sold?: string | null;
   date_acquired?: string | null;
   proceeds: number;
-  cost_basis: number;
+  /** Null when the 1099-B left basis blank or printed "...". */
+  cost_basis: number | null;
+  cost_basis_blank?: boolean;
   wash_sale_disallowed: number;
   gain_or_loss?: number;
   term?: string;
@@ -262,7 +264,7 @@ export interface LotMatchRow {
   export_settle_date?: string | null;
   proceeds_1099: number;
   proceeds_export: number;
-  cost_basis_1099?: number;
+  cost_basis_1099?: number | null;
   cost_basis_export?: number;
   wash_sale_disallowed?: number;
 }
@@ -296,6 +298,7 @@ export interface Supplemental1099Summary {
   matched_symbols: string[];
   insights: string[];
   lots?: Form1099BLot[];
+  contains_1099_da?: boolean;
 }
 
 // --- Portfolio Analysis Response ---
@@ -387,6 +390,59 @@ export interface AccountReconcile {
   form_tax_year?: number | null;
 }
 
+export interface CostBasisCorrection {
+  kind: "csv" | "manual" | "confirm_zero" | string;
+  total_basis?: number | null;
+  date_acquired?: string | null;
+}
+
+export interface CostBasisCheckRow {
+  row_id: string;
+  symbol: string;
+  description?: string;
+  account?: string;
+  quantity: number;
+  proceeds: number;
+  date_sold?: string | null;
+  date_acquired?: string | null;
+  form_8949_box?: string;
+  box_assumed?: boolean;
+  reason: string;
+  reported_basis?: number | null;
+  reported_basis_blank?: boolean;
+  csv_total_basis?: number | null;
+  csv_date_acquired?: string | null;
+  offer_csv_basis?: boolean;
+  review_needed?: boolean;
+  review_reason?: string;
+  is_option?: boolean;
+  is_aggregate?: boolean;
+  wash_amount?: number | null;
+  wash_permanent?: boolean;
+  correction?: CostBasisCorrection | null;
+  column_e_basis?: number | null;
+  adjustment_code?: string;
+  adjustment_amount?: number | null;
+  gain_loss?: number | null;
+  basis_source?: string;
+  unresolved?: boolean;
+}
+
+export interface CostBasisCheck {
+  flagged_count: number;
+  combined_proceeds: number;
+  taxable_sale_count?: number;
+  rows?: CostBasisCheckRow[];
+  csv_only?: boolean;
+  contains_1099_da?: boolean;
+  da_notice?: string;
+  incomplete?: boolean;
+  unresolved_count?: number;
+  year_mismatch?: boolean;
+  corrections_apply_here_only?: string;
+  reanalyze_hint?: string;
+}
+
 export interface PortfolioAnalysis {
   positions: Position[];
   tax_lots: TaxLot[];
@@ -413,6 +469,7 @@ export interface PortfolioAnalysis {
   code_w_count?: number;
   /** Per-ticker replacement-buy check. Counts are free. Detail follows season unlock. */
   harvest_checks?: HarvestCheck[];
+  cost_basis_check?: CostBasisCheck | null;
   disclaimer: string;
   errors: string[];
   warnings: string[];

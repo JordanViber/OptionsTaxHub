@@ -52,6 +52,9 @@ describe("LandingPage", () => {
     expect(screen.getByTestId("landing-accounts-note")).toHaveTextContent(
       "IRA and other accounts included.",
     );
+    expect(
+      screen.getByText(/Find sales with missing cost basis on the Tax dashboard\./),
+    ).toBeInTheDocument();
   });
 
   it("does not bounce signed-in users off the product page", () => {

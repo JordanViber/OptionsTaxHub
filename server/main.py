@@ -44,6 +44,7 @@ from models import (
     Supplemental1099Summary,
     TaxProfile,
     TransCode,
+    CostBasisCheck,
 )
 from year_close_packet import (
     PACKET_AMOUNT_CENTS,
@@ -70,6 +71,7 @@ from year_close_packet import (
     packet_store_owner,
     _session_metadata,
     packet_store_belongs_to_user,
+    PACKET_STORE,
     paid_session_for_user_year,
     remember_analysis,
     harvest_checks_from_snapshot_payload,
@@ -89,6 +91,17 @@ from account_reconcile import _assign_summaries, build_account_reconciles
 from code_w import annotate_code_w
 from csv_parser import parse_csv, parse_labeled_exports, RealizedEvent, transactions_to_tax_lots
 from lot_matcher import match_1099b_lots
+from cost_basis_check import (
+    apply_correction_to_check,
+    build_cost_basis_check,
+    missing_cost_basis_check,
+    redact_cost_basis_check,
+)
+from cost_basis_worksheet import (
+    render_worksheet_csv,
+    render_worksheet_pdf,
+    worksheet_filename,
+)
 from ledger import (
     ACTIVITY_BOOK_LOAD_FAILED_WARNING,
     ACTIVITY_BOOK_SAVE_FAILED_WARNING,
@@ -144,6 +157,7 @@ from db import (
     save_analysis_history,
     get_analysis_history,
     get_analysis_by_id,
+    patch_analysis_result,
     get_analysis_by_result_analysis_id,
     lookup_analysis_for_entitlement,
     list_legacy_alias_ids,
@@ -1641,6 +1655,7 @@ def _merged_same_year_1099(
         ),
         long_term_net_gain=sum(summary.long_term_net_gain for summary in same_year),
         lots=lots,
+        contains_1099_da=any(summary.contains_1099_da for summary in same_year),
     )
 
 
@@ -1859,6 +1874,14 @@ def _public_analysis(
             )
     if not keep_wash_chains:
         updates["wash_sale_chains"] = []
+    check = result.cost_basis_check
+    sample_open = bool(result.sample_run) or keep_lot_rows
+    detail_open = sample_open or (
+        filing_detail is True
+        or (filing_detail is None and bool(result.packet_unlocked))
+    )
+    if check is not None and not detail_open:
+        updates["cost_basis_check"] = redact_cost_basis_check(check)
     if not _harvest_detail_open(result, filing_detail, keep_harvest_detail):
         updates["harvest_checks"] = redact_harvest_checks(result.harvest_checks)
     if filing_detail is not None:
@@ -2502,6 +2525,21 @@ async def _run_portfolio_analysis(
         assigned_1099s=assigned,
     )
 
+    stored_1099 = _stored_1099_summary(
+        supplemental_1099_summary,
+        labeled_1099s,
+        taxable_labels,
+        year,
+    )
+    cost_basis_check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized_events,
+        supplemental=stored_1099 or supplemental_1099_summary,
+        tax_year=tax_profile.tax_year or 2026,
+        wash_flags=wash_sale_flags,
+        wash_chains=wash_sale_chains,
+    )
+
     analysis_id = str(uuid.uuid4())
     result = PortfolioAnalysis(
         positions=positions,
@@ -2515,13 +2553,9 @@ async def _run_portfolio_analysis(
         harvest_checks=harvest_checks,
         summary=summary,
         tax_profile=tax_profile,
-        supplemental_1099=_stored_1099_summary(
-            supplemental_1099_summary,
-            labeled_1099s,
-            taxable_labels,
-            year,
-        ),
+        supplemental_1099=stored_1099,
         lot_match_report=lot_match_report,
+        cost_basis_check=cost_basis_check,
         analysis_id=analysis_id,
         activity_book=activity_book,
         warnings=_summarize_warnings(all_warnings),
@@ -2556,6 +2590,16 @@ async def _run_portfolio_analysis(
         else dict(result)
     )
     remember_analysis(analysis_id, user_id, full_dump)
+    _remember_cost_basis_record(
+        analysis_id,
+        full_dump.get("cost_basis_check"),
+        sample_run=bool(full_dump.get("sample_run")),
+        tax_year=(
+            (full_dump.get("tax_profile") or {}).get("tax_year")
+            if isinstance(full_dump.get("tax_profile"), dict)
+            else None
+        ),
+    )
     # Signed-in analyses attach chains on the durable snapshot below.
     # A guest keeps them on the in-memory payload so sign-in can persist
     # them. The paid PDF prints the wash-chain section from that key.
@@ -2615,10 +2659,13 @@ async def _run_portfolio_analysis(
                     result.analysis_id,
                     user_id,
                     tax_year,
-                    snapshot_payload_with_wash_sale_chains(
-                        packet_payload,
-                        durable_chains,
-                        durable_harvest_checks,
+                    _snapshot_payload_with_cost_basis(
+                        result.analysis_id,
+                        snapshot_payload_with_wash_sale_chains(
+                            packet_payload,
+                            durable_chains,
+                            durable_harvest_checks,
+                        ),
                     ),
                 )
             except PacketSnapshotYearConflict:
@@ -2640,10 +2687,13 @@ async def _run_portfolio_analysis(
                         result.analysis_id,
                         user_id,
                         tax_year,
-                        snapshot_payload_with_wash_sale_chains(
-                            packet_payload,
-                            durable_chains,
-                            durable_harvest_checks,
+                        _snapshot_payload_with_cost_basis(
+                            result.analysis_id,
+                            snapshot_payload_with_wash_sale_chains(
+                                packet_payload,
+                                durable_chains,
+                                durable_harvest_checks,
+                            ),
                         ),
                         session_id=result.packet_session_id,
                         paid=True,
@@ -2820,7 +2870,10 @@ async def persist_portfolio_history(
                     analysis_id,
                     user_id,
                     tax_year,
-                    guest_packet_payload,
+                    _snapshot_payload_with_cost_basis(
+                        analysis_id,
+                        guest_packet_payload,
+                    ),
                 )
             except PacketSnapshotYearConflict:
                 year_conflict = True
@@ -2924,9 +2977,30 @@ async def get_portfolio_analysis(
     # Enforce ownership (redundant with RLS, but good defense-in-depth)
     enforce_ownership(user_id, record.get("user_id", ""))
     if isinstance(record.get("result"), dict):
+        result = strip_book_transactions_dict(record["result"])
+        check = result.get("cost_basis_check")
+        sample = bool(result.get("sample_run"))
+        tax_year = (result.get("tax_profile") or {}).get("tax_year")
+        stored_id = str(result.get("analysis_id") or analysis_id)
+        paid = sample or is_packet_paid(stored_id, user_id) or (
+            tax_year is not None and _user_paid_for_tax_year(user_id, int(tax_year))
+        )
+        if isinstance(check, dict) and not paid:
+            try:
+                parsed = CostBasisCheck.model_validate(check)
+            except Exception:
+                parsed = None
+            if parsed is not None:
+                redacted = redact_cost_basis_check(parsed)
+                result = {
+                    **result,
+                    "cost_basis_check": redacted.model_dump(mode="json")
+                    if redacted is not None
+                    else None,
+                }
         record = {
             **record,
-            "result": strip_book_transactions_dict(record["result"]),
+            "result": result,
         }
     return record
 
@@ -3064,6 +3138,254 @@ async def get_wash_sale_chains(
     if hint:
         body["hint"] = hint
     return body
+
+
+class CostBasisCorrectionRequest(BaseModel):
+    row_id: str
+    kind: str
+    total_basis: Optional[str] = None
+    date_acquired: Optional[str] = None
+
+
+def _payload_tax_year(payload: dict | None) -> Optional[int]:
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("analysis_tax_year")
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _user_paid_for_tax_year(user_id: str, tax_year: int) -> bool:
+    if not user_id or tax_year is None:
+        return False
+    if season_unlock_enabled():
+        unlocked, lookup_ok = has_season_unlock(user_id, int(tax_year))
+        return bool(lookup_ok and unlocked)
+    session_id, grant_ok = lookup_packet_grant_for_tax_year(user_id, int(tax_year))
+    if grant_ok and session_id:
+        return True
+    row, lookup_ok = lookup_packet_entitlement_for_tax_year(user_id, int(tax_year))
+    return bool(lookup_ok and isinstance(row, dict) and row.get("packet_session_id"))
+
+
+def _check_from_payload(payload: dict | None) -> Optional[CostBasisCheck]:
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("cost_basis_check")
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return CostBasisCheck.model_validate(raw)
+    except Exception:
+        return None
+
+
+def _snapshot_payload_with_cost_basis(analysis_id: str, payload: dict) -> dict:
+    merged = dict(payload)
+    rec = PACKET_STORE.get(analysis_id)
+    if isinstance(rec, dict) and isinstance(rec.get("cost_basis_check"), dict):
+        merged["cost_basis_check"] = rec.get("cost_basis_check")
+    return merged
+
+
+def _remember_cost_basis_record(
+    analysis_id: str,
+    check: Any,
+    *,
+    sample_run: bool,
+    tax_year: Any,
+) -> None:
+    rec = PACKET_STORE.get(analysis_id)
+    if not isinstance(rec, dict) or not isinstance(check, dict):
+        return
+    rec["cost_basis_check"] = check
+    rec["sample_run"] = sample_run
+    rec["analysis_tax_year"] = tax_year
+
+
+def _cost_basis_access_payload(analysis_id: str, record: dict | None) -> dict:
+    payload = get_payload(analysis_id) or {}
+    access = dict(payload) if isinstance(payload, dict) else {}
+    if isinstance(record, dict):
+        if record.get("sample_run") is not None:
+            access["sample_run"] = bool(record.get("sample_run"))
+        if record.get("analysis_tax_year") is not None:
+            access["analysis_tax_year"] = record.get("analysis_tax_year")
+        if isinstance(record.get("cost_basis_check"), dict):
+            access["cost_basis_check"] = record.get("cost_basis_check")
+    return access
+
+
+def _load_cost_basis_payload(analysis_id: str, user_id: str) -> tuple[dict, CostBasisCheck]:
+    record = (
+        PACKET_STORE.get(analysis_id)
+        if packet_store_belongs_to_user(analysis_id, user_id)
+        else None
+    )
+    if isinstance(record, dict):
+        check = _check_from_payload({"cost_basis_check": record.get("cost_basis_check")})
+        if check is not None:
+            return _cost_basis_access_payload(analysis_id, record), check
+    if user_id:
+        history = get_analysis_by_id(analysis_id, user_id)
+        result = history.get("result") if isinstance(history, dict) else None
+        if isinstance(result, dict):
+            check = _check_from_payload(result)
+            if check is not None:
+                return {
+                    "analysis_id": analysis_id,
+                    "analysis_tax_year": (result.get("tax_profile") or {}).get("tax_year"),
+                    "sample_run": bool(result.get("sample_run")),
+                    "cost_basis_check": result.get("cost_basis_check"),
+                }, check
+        rows, lookup_ok = list_packet_snapshots_for_identity(analysis_id, user_id)
+        if lookup_ok:
+            for row in rows:
+                snap = row.get("packet_payload") if isinstance(row, dict) else None
+                check = _check_from_payload(snap if isinstance(snap, dict) else None)
+                if check is not None and isinstance(snap, dict):
+                    return snap, check
+    raise HTTPException(status_code=404, detail="Analysis not found")
+
+
+def _authorize_cost_basis_detail(
+    analysis_id: str,
+    user_id: str,
+    payload: dict,
+    check: CostBasisCheck,
+) -> None:
+    sample = bool(payload.get("sample_run"))
+    if sample:
+        return
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Sign in to open this cost basis check.")
+    if not packet_store_belongs_to_user(analysis_id, user_id):
+        record = get_analysis_by_id(analysis_id, user_id) if user_id else None
+        if not record:
+            raise HTTPException(status_code=404, detail="Analysis not found")
+    tax_year = _payload_tax_year(payload)
+    if tax_year is None:
+        raise HTTPException(status_code=403, detail="Cost basis detail is locked.")
+    if not (
+        is_packet_paid(analysis_id, user_id)
+        or _user_paid_for_tax_year(user_id, tax_year)
+    ):
+        raise HTTPException(status_code=403, detail="Cost basis detail is locked.")
+    if not check.rows and check.flagged_count:
+        raise HTTPException(
+            status_code=403,
+            detail="Re-analyze to see the cost basis check",
+        )
+
+
+def _store_cost_basis_check(analysis_id: str, user_id: str, check: CostBasisCheck) -> None:
+    dumped = check.model_dump(mode="json")
+    rec = PACKET_STORE.get(analysis_id)
+    if isinstance(rec, dict):
+        rec["cost_basis_check"] = dumped
+    if not user_id:
+        return
+    patch_analysis_result(
+        analysis_id,
+        user_id,
+        {"cost_basis_check": dumped},
+    )
+    rows, lookup_ok = list_packet_snapshots_for_identity(analysis_id, user_id)
+    if not lookup_ok:
+        return
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        snap = row.get("packet_payload")
+        if not isinstance(snap, dict):
+            continue
+        updated = dict(snap)
+        updated["cost_basis_check"] = dumped
+        try:
+            tax_year = int(row.get("tax_year"))
+        except (TypeError, ValueError):
+            continue
+        save_packet_snapshot(
+            analysis_id,
+            user_id,
+            tax_year,
+            updated,
+            session_id=row.get("packet_session_id"),
+            paid=bool(row.get("paid_at")),
+        )
+
+
+@app.get("/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+async def get_cost_basis_check(
+    analysis_id: str,
+    user_id: Annotated[str, Depends(get_optional_user)] = "",
+):
+    analysis_id = _require_canonical_analysis_id(analysis_id)
+    payload, check = _load_cost_basis_payload(analysis_id, user_id)
+    _authorize_cost_basis_detail(analysis_id, user_id, payload, check)
+    if not check.rows and check.reanalyze_hint:
+        return {"cost_basis_check": missing_cost_basis_check().model_dump(mode="json")}
+    return {"cost_basis_check": check.model_dump(mode="json")}
+
+
+@app.post("/api/portfolio/analysis/{analysis_id}/cost-basis-corrections")
+async def post_cost_basis_correction(
+    analysis_id: str,
+    body: CostBasisCorrectionRequest,
+    user_id: Annotated[str, Depends(get_optional_user)] = "",
+):
+    analysis_id = _require_canonical_analysis_id(analysis_id)
+    payload, check = _load_cost_basis_payload(analysis_id, user_id)
+    _authorize_cost_basis_detail(analysis_id, user_id, payload, check)
+    updated, error = apply_correction_to_check(
+        check,
+        row_id=body.row_id,
+        kind=body.kind,
+        total_basis=body.total_basis,
+        date_acquired=body.date_acquired,
+    )
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    _store_cost_basis_check(analysis_id, user_id, updated)
+    return {"cost_basis_check": updated.model_dump(mode="json")}
+
+
+@app.get("/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.pdf")
+async def download_cost_basis_worksheet_pdf(
+    analysis_id: str,
+    user_id: Annotated[str, Depends(get_optional_user)] = "",
+):
+    analysis_id = _require_canonical_analysis_id(analysis_id)
+    payload, check = _load_cost_basis_payload(analysis_id, user_id)
+    _authorize_cost_basis_detail(analysis_id, user_id, payload, check)
+    tax_year = _payload_tax_year(payload) or 2026
+    pdf_bytes = render_worksheet_pdf(check, tax_year)
+    filename = worksheet_filename(tax_year, "pdf")
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.get("/api/portfolio/analysis/{analysis_id}/cost-basis-worksheet.csv")
+async def download_cost_basis_worksheet_csv(
+    analysis_id: str,
+    user_id: Annotated[str, Depends(get_optional_user)] = "",
+):
+    analysis_id = _require_canonical_analysis_id(analysis_id)
+    payload, check = _load_cost_basis_payload(analysis_id, user_id)
+    _authorize_cost_basis_detail(analysis_id, user_id, payload, check)
+    tax_year = _payload_tax_year(payload) or 2026
+    csv_text = render_worksheet_csv(check, tax_year)
+    filename = worksheet_filename(tax_year, "csv")
+    return Response(
+        content=csv_text,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.delete("/api/portfolio/history/cleanup")

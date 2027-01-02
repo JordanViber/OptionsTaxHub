@@ -130,7 +130,8 @@ export default function LandingPage() {
               }}
             >
               {SCHEDULE_D_RECONCILE_COPY} Broker 1099 uses settlement date.
-              Your export uses trade date. Totals stay free. {PACKET_SCOPE_COPY}
+              Your export uses trade date. Totals stay free. {PACKET_SCOPE_COPY}{" "}
+              Find sales with missing cost basis on the Tax dashboard.
             </Typography>
             <Stack
               direction={{ xs: "column", sm: "row" }}

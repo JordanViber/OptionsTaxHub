@@ -711,6 +711,9 @@ const DESTINATIONS = [
   { path: "/no-such-route-jor-221", auth: false },
   { path: "/settings", auth: true },
   { path: "/auth/signin", auth: false },
+  { path: "/auth/signup", auth: false },
+  { path: "/auth/confirm-email", auth: false },
+  { path: "/auth/reset-password", auth: false },
 ] as const;
 
 async function openActions(page: Page, compact: boolean) {
@@ -736,24 +739,29 @@ test.describe("every destination is reachable", () => {
         ).filter((entry) => entry.path !== "/auth/signin" || auth === "guest");
 
         for (const entry of pages) {
-          await page.goto(entry.path);
-          await expect(page.getByTestId("app-header")).toBeVisible({
-            timeout: 15000,
-          });
+          const openDestination = async () => {
+            await page.goto(entry.path);
+            if (auth === "signed-in" && entry.path === "/auth/signup") {
+              await expect(page).toHaveURL(/\/dashboard/, { timeout: 15000 });
+            }
+            await expect(page.getByTestId("app-header")).toBeVisible({
+              timeout: 15000,
+            });
+          };
+
+          await openDestination();
           const nav = page.getByRole("navigation", { name: "Primary" });
           await nav.getByRole("link", { name: "Tax", exact: true }).click();
           await expect(page).toHaveURL(/\/dashboard/);
 
-          await page.goto(entry.path);
-          await expect(page.getByTestId("app-header")).toBeVisible();
+          await openDestination();
           await page
             .getByRole("navigation", { name: "Primary" })
             .getByRole("link", { name: "Options", exact: true })
             .click();
           await expect(page).toHaveURL(/\/options/);
 
-          await page.goto(entry.path);
-          await expect(page.getByTestId("app-header")).toBeVisible();
+          await openDestination();
           await page
             .getByTestId("app-header")
             .getByRole("link", { name: "OptionsTaxHub" })
@@ -761,10 +769,12 @@ test.describe("every destination is reachable", () => {
           await expect(page).toHaveURL(/\/$/);
 
           if (entry.path.startsWith("/auth")) {
-            await page.goto(entry.path);
-            await expect(page.getByTestId("header-menu")).toHaveCount(0);
-            await expect(page.getByTestId("header-actions")).toHaveCount(0);
-            continue;
+            await openDestination();
+            if (new URL(page.url()).pathname.startsWith("/auth")) {
+              await expect(page.getByTestId("header-menu")).toHaveCount(0);
+              await expect(page.getByTestId("header-actions")).toHaveCount(0);
+              continue;
+            }
           }
 
           await page.goto(entry.path);
