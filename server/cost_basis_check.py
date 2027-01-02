@@ -299,17 +299,18 @@ def _csv_gap_covered_by_1099(
             lot.proceeds, item.proceeds
         ):
             return True
-        if item.quantity + QTY_EPS >= float(lot.quantity):
-            continue
-        matched_qty = sum(
-            other.quantity
+        group = [
+            other
             for other in year_slices
-            if other is not item
-            and other.symbol.upper() == item.symbol.upper()
-            and not other.unmatched
-            and _dates_near(lot, other)
-        )
-        if abs(matched_qty + item.quantity - float(lot.quantity)) <= QTY_EPS:
+            if other.symbol.upper() == item.symbol.upper()
+            and (other.account_label or "") == (item.account_label or "")
+            and other.sale_date == item.sale_date
+        ]
+        group_qty = sum(other.quantity for other in group)
+        group_proceeds = sum(other.proceeds for other in group)
+        if abs(float(lot.quantity) - group_qty) <= QTY_EPS and _cents_close(
+            lot.proceeds, group_proceeds
+        ):
             return True
     return False
 

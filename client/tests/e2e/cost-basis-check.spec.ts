@@ -43,13 +43,16 @@ async function openPage(page: Page, pathName: string) {
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const redirected =
-      /interrupted by another navigation|NS_BINDING_ABORTED|frame was detached/i.test(
+      /interrupted by another navigation|NS_BINDING_ABORTED|frame was detached|Frame load interrupted/i.test(
         message,
       ) ||
       (pathName.startsWith("/auth/signup") && /<unknown error>/i.test(message));
     if (!redirected) {
       throw error;
     }
+  }
+  if (pathName.startsWith("/auth/signup")) {
+    await page.waitForURL(/\/(dashboard|auth\/signup)/, { timeout: 15000 });
   }
   await page.waitForLoadState("domcontentloaded");
 }
