@@ -526,9 +526,9 @@ Digital Asset Proceeds
 Proceeds from Broker and Barter Exchange Transactions
 ETH / CUSIP: 000000000 / Symbol: ETH
 06/02/26 1.000 100.00 01/05/26 0.00 ... 100.00 Sale
-Proceeds from Broker and Barter Exchange Transactions
 2026 1099-B* OMB No. 1545-0715
 1a- Description of property/CUSIP/Symbol
+Proceeds from Broker and Barter Exchange Transactions
 This page mentions BTC and Digital Asset beside the stock lots.
 SHORT TERM TRANSACTIONS FOR NONCOVERED TAX LOTS
 Report on Form 8949, Part I with Box B checked.

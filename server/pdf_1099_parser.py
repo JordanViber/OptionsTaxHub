@@ -328,23 +328,20 @@ def split_1099b_text(text: str) -> tuple[str, bool]:
         if resume:
             start = da.end() + resume.start()
         else:
-            # Skip proceeds pages that are still the 1099-DA section, then
-            # keep every later page that carries a 1099-B form marker.
-            headers = list(_PROCEEDS_SECTION.finditer(after))
-            start_at = None
-            for index, header in enumerate(headers):
-                chunk_end = (
-                    headers[index + 1].start()
-                    if index + 1 < len(headers)
-                    else len(after)
-                )
-                chunk = after[header.start() : chunk_end]
-                if _1099B_PAGE.search(chunk):
-                    start_at = index
-                    break
-            if start_at is None:
+            # A 1099-B page header can sit above its proceeds heading.
+            # Start at that header, and include the heading only when no
+            # lot row sits between the heading and the header.
+            marker = _1099B_PAGE.search(after)
+            if marker is None:
                 return text[: da.start()], True
-            start = da.end() + headers[start_at].start()
+            start = da.end() + marker.start()
+            heading = None
+            for found in _PROCEEDS_SECTION.finditer(after[: marker.start()]):
+                heading = found
+            if heading is not None:
+                between = after[heading.end() : marker.start()]
+                if not _BROKER_LOT_ROW.search(between):
+                    start = da.end() + heading.start()
         return text[: da.start()] + text[start:], True
     return text[: da.start()], True
 
