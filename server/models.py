@@ -520,6 +520,7 @@ class CostBasisCheckRow(BaseModel):
     proceeds: float = 0.0
     date_sold: Optional[date] = None
     date_acquired: Optional[date] = None
+    original_date_acquired: Optional[date] = None
     form_8949_box: str = ""
     box_assumed: bool = False
     reason: str = ""

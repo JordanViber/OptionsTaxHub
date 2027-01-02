@@ -123,6 +123,45 @@ describe("CostBasisCheckCard", () => {
     expect(screen.getByText("$0.00 on your 1099-B")).toBeInTheDocument();
   });
 
+  it("shows the previous-year supplement copy for a prior-year 1099", () => {
+    render(
+      <CostBasisCheckCard
+        filingOpen={false}
+        analysis={analysis({
+          supplemental_1099: {
+            source_filename: "2025.pdf",
+            broker_name: "Robinhood",
+            tax_year: 2025,
+            short_term_proceeds: 0,
+            short_term_cost_basis: 0,
+            short_term_wash_sale_disallowed: 0,
+            short_term_net_gain: 0,
+            long_term_proceeds: 0,
+            long_term_cost_basis: 0,
+            long_term_wash_sale_disallowed: 0,
+            long_term_net_gain: 0,
+            referenced_symbols: [],
+            matched_symbols: [],
+            insights: [],
+          },
+          cost_basis_check: {
+            flagged_count: 2,
+            combined_proceeds: 116,
+            rows: [],
+            csv_only: true,
+            year_mismatch: false,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByTestId("cost-basis-prior-year")).toHaveTextContent(
+      "Included as a previous-year 1099 supplement",
+    );
+    expect(
+      screen.queryByText(/does not match the expected prior year/i),
+    ).not.toBeInTheDocument();
+  });
+
   it("asks to re-analyze older snapshots without this card data", () => {
     render(
       <CostBasisCheckCard

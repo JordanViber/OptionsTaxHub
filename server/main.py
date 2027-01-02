@@ -3231,22 +3231,26 @@ def _load_cost_basis_payload(analysis_id: str, user_id: str) -> tuple[dict, Cost
     if user_id:
         history = get_analysis_by_id(analysis_id, user_id)
         result = history.get("result") if isinstance(history, dict) else None
+        history_payload = None
+        history_check = None
         if isinstance(result, dict):
-            check = _check_from_payload(result)
-            if check is not None:
-                return {
+            history_check = _check_from_payload(result)
+            if history_check is not None:
+                history_payload = {
                     "analysis_id": analysis_id,
                     "analysis_tax_year": (result.get("tax_profile") or {}).get("tax_year"),
                     "sample_run": bool(result.get("sample_run")),
                     "cost_basis_check": result.get("cost_basis_check"),
-                }, check
+                }
         rows, lookup_ok = list_packet_snapshots_for_identity(analysis_id, user_id)
         if lookup_ok:
             for row in rows:
                 snap = row.get("packet_payload") if isinstance(row, dict) else None
                 check = _check_from_payload(snap if isinstance(snap, dict) else None)
-                if check is not None and isinstance(snap, dict):
+                if check is not None and isinstance(snap, dict) and check.rows:
                     return snap, check
+        if history_payload is not None and history_check is not None:
+            return history_payload, history_check
     raise HTTPException(status_code=404, detail="Analysis not found")
 
 
@@ -3307,14 +3311,20 @@ def _store_cost_basis_check(analysis_id: str, user_id: str, check: CostBasisChec
             tax_year = int(row.get("tax_year"))
         except (TypeError, ValueError):
             continue
-        save_packet_snapshot(
-            analysis_id,
-            user_id,
-            tax_year,
-            updated,
-            session_id=row.get("packet_session_id"),
-            paid=bool(row.get("paid_at")),
-        )
+        try:
+            save_packet_snapshot(
+                analysis_id,
+                user_id,
+                tax_year,
+                updated,
+                session_id=row.get("packet_session_id"),
+                paid=bool(row.get("paid_at")),
+            )
+        except PacketSnapshotYearConflict:
+            logger.warning(
+                "Cost basis correction was not written to a snapshot for another tax year on %s",
+                analysis_id,
+            )
 
 
 @app.get("/api/portfolio/analysis/{analysis_id}/cost-basis-check")

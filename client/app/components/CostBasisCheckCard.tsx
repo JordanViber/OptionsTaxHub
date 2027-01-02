@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
   Alert,
   Box,
@@ -58,6 +58,8 @@ export default function CostBasisCheckCard({
     Record<string, { basis: string; acquired: string }>
   >({});
   const analysisId = analysis.analysis_id || "";
+  const analysisIdRef = useRef(analysisId);
+  analysisIdRef.current = analysisId;
 
   const rows = check?.rows ?? [];
   const missingSnapshot = Boolean(
@@ -88,11 +90,15 @@ export default function CostBasisCheckCard({
     setBusyId(row.row_id);
     setErrors((current) => ({ ...current, [row.row_id]: "" }));
     try {
+      const startedId = analysisId;
       const next = await postCostBasisCorrection(analysisId, {
         row_id: row.row_id,
         kind,
         ...extra,
       });
+      if (analysisIdRef.current !== startedId) {
+        return;
+      }
       onCheckChange?.(next);
     } catch (error) {
       setErrors((current) => ({
@@ -160,6 +166,12 @@ export default function CostBasisCheckCard({
               <Alert severity="warning" sx={{ mt: 1.5 }}>
                 The supplemental 1099 PDF was parsed successfully, but its tax year
                 does not match the expected prior year for this analysis.
+              </Alert>
+            ) : analysis.supplemental_1099?.tax_year != null &&
+              analysis.tax_profile?.tax_year != null &&
+              analysis.supplemental_1099.tax_year !== analysis.tax_profile.tax_year ? (
+              <Alert severity="info" sx={{ mt: 1.5 }} data-testid="cost-basis-prior-year">
+                Included as a previous-year 1099 supplement — not a same-year lot match.
               </Alert>
             ) : null}
             {!detailOpen ? (

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 
@@ -13,10 +14,23 @@ from pypdf import PdfReader
 import db
 import main
 from auth import get_current_user, get_current_user_with_token, get_optional_user
-from cost_basis_check import apply_row_values
+from cost_basis_check import (
+    _wash_for_row,
+    apply_row_values,
+    build_cost_basis_check,
+)
 from cost_basis_worksheet import render_worksheet_csv
-from models import CostBasisCheck, CostBasisCheckRow, CostBasisCorrection
+from csv_parser import parse_csv
+from models import (
+    CostBasisCheck,
+    CostBasisCheckRow,
+    CostBasisCorrection,
+    Form1099BLot,
+    Supplemental1099Summary,
+    WashSaleFlag,
+)
 from pdf_1099_parser import extract_1099b_lots, extract_text_from_pdf, parse_robinhood_1099_pdf
+from db import PacketSnapshotYearConflict
 from year_close_packet import PACKET_STORE, get_payload, mark_paid, render_packet_pdf, reset_packet_store
 
 from tests.jor244_pdf import (
@@ -258,6 +272,8 @@ def test_manual_entry_rejects_invalid_values():
         ({"total_basis": "", "date_acquired": "2026-01-01"}, "total basis"),
         ({"total_basis": "10", "date_acquired": "2026-12-31"}, "after the sale"),
         ({"total_basis": "0", "date_acquired": "2026-01-01"}, "Confirm $0"),
+        ({"total_basis": "NaN", "date_acquired": "2026-01-01"}, "numeric"),
+        ({"total_basis": "Infinity", "date_acquired": "2026-01-01"}, "numeric"),
     ):
         response = client.post(
             f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
@@ -335,9 +351,10 @@ def test_combined_da_pdf_matches_1099b_only_in_both_orders():
 
 def test_prior_year_1099_is_not_used_for_the_card():
     body = _analyze("jor244-f2.csv", prior_year_pdf_bytes(), "2025.pdf").json()
-    assert body["cost_basis_check"]["year_mismatch"] is True
+    assert body["cost_basis_check"]["year_mismatch"] is False
     # CSV gaps still flag because the 2025 form is not a same-year compare.
     assert body["cost_basis_check"]["csv_only"] is True
+    assert body["supplemental_1099"]["tax_year"] == 2025
     warnings = " ".join(body.get("warnings") or [])
     insights = " ".join((body.get("supplemental_1099") or {}).get("insights") or [])
     assert "tax year" in (warnings + insights).lower() or body["supplemental_1099"]["tax_year"] == 2025
@@ -726,3 +743,266 @@ def test_guest_correction_and_csv_download_return_no_data():
     assert "DDD" not in posted.text
     assert "EEE" not in csv.text
     assert "column_e_basis" not in posted.text
+
+
+def test_paid_reload_reads_snapshot_when_history_rows_are_redacted(monkeypatch):
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_reload", "test-user-123")
+    full = PACKET_STORE[analysis_id]["cost_basis_check"]
+    assert full["rows"]
+    PACKET_STORE.pop(analysis_id)
+    redacted = {
+        "result": {
+            "sample_run": False,
+            "tax_profile": {"tax_year": 2026},
+            "cost_basis_check": {
+                "flagged_count": full["flagged_count"],
+                "combined_proceeds": full["combined_proceeds"],
+                "rows": [],
+            },
+        }
+    }
+    monkeypatch.setattr(main, "get_analysis_by_id", lambda *a, **k: redacted)
+    monkeypatch.setattr(
+        main,
+        "list_packet_snapshots_for_identity",
+        lambda *a, **k: (
+            [
+                {
+                    "packet_payload": {
+                        "analysis_id": analysis_id,
+                        "analysis_tax_year": 2026,
+                        "sample_run": False,
+                        "cost_basis_check": full,
+                    },
+                    "tax_year": 2026,
+                }
+            ],
+            True,
+        ),
+    )
+    monkeypatch.setattr(main, "is_packet_paid", lambda *a, **k: True)
+    response = client.get(f"/api/portfolio/analysis/{analysis_id}/cost-basis-check")
+    assert response.status_code == 200, response.text
+    rows = response.json()["cost_basis_check"]["rows"]
+    assert {row["symbol"] for row in rows} >= {"DDD", "EEE", "FFF"}
+    assert "Re-analyze" not in response.text
+
+
+def test_clear_restores_the_original_acquisition_date():
+    body = _analyze("jor244-f2.csv", f2_pdf_bytes()).json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_clear", "test-user-123")
+    rows = {
+        row["symbol"]: row
+        for row in client.get(
+            f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+        ).json()["cost_basis_check"]["rows"]
+    }
+    original = rows["FFF"]["date_acquired"]
+    client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={
+            "row_id": rows["FFF"]["row_id"],
+            "kind": "manual",
+            "total_basis": "250.00",
+            "date_acquired": "2024-01-05",
+        },
+    )
+    cleared = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": rows["FFF"]["row_id"], "kind": "clear"},
+    ).json()["cost_basis_check"]
+    fff = next(row for row in cleared["rows"] if row["symbol"] == "FFF")
+    assert fff["date_acquired"] == original
+    assert fff["correction"] is None
+
+
+def test_csv_only_manual_date_recomputes_the_assumed_box():
+    body = _analyze("jor244-f1.csv").json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_box", "test-user-123")
+    row = next(
+        item
+        for item in client.get(
+            f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+        ).json()["cost_basis_check"]["rows"]
+        if item["symbol"] == "BBB"
+    )
+    assert row["box_assumed"] is True
+    assert row["form_8949_box"] == "A"
+    updated = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={
+            "row_id": row["row_id"],
+            "kind": "manual",
+            "total_basis": "40.00",
+            "date_acquired": "2024-01-05",
+        },
+    ).json()["cost_basis_check"]
+    bbb = next(item for item in updated["rows"] if item["symbol"] == "BBB")
+    assert bbb["form_8949_box"] == "D"
+    cleared = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={"row_id": row["row_id"], "kind": "clear"},
+    ).json()["cost_basis_check"]
+    restored = next(item for item in cleared["rows"] if item["symbol"] == "BBB")
+    assert restored["date_acquired"] is None
+    assert restored["form_8949_box"] == "A"
+
+
+def test_identical_sales_keep_separate_correction_ids():
+    csv_text = (
+        "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+        "07/01/2026,07/01/2026,07/02/2026,BBB,BBB Corp,Sell,5,20.00,100.00\n"
+        "07/01/2026,07/01/2026,07/02/2026,BBB,BBB Corp,Sell,5,20.00,100.00\n"
+    )
+    _lots, transactions, _warnings, realized = parse_csv(csv_text)
+    check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized,
+        supplemental=None,
+        tax_year=2026,
+    )
+    ids = [row.row_id for row in check.rows]
+    assert len(ids) == 2
+    assert len(set(ids)) == 2
+
+
+def test_partial_1099_sale_does_not_duplicate_the_csv_remainder():
+    _lots, transactions, _warnings, realized = parse_csv(
+        (FIXTURES / "jor244-f1.csv").read_text()
+    )
+    supplemental = Supplemental1099Summary(
+        tax_year=2026,
+        lots=[
+            Form1099BLot(
+                symbol="CCC",
+                quantity=6,
+                date_sold=date(2026, 8, 4),
+                proceeds=48,
+                cost_basis=None,
+                cost_basis_blank=True,
+                form_8949_box="B",
+            )
+        ],
+    )
+    check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized,
+        supplemental=supplemental,
+        tax_year=2026,
+    )
+    ccc = [row for row in check.rows if row.symbol == "CCC"]
+    assert len(ccc) == 1
+    assert ccc[0].quantity == pytest.approx(6)
+
+
+def test_csv_basis_offer_requires_a_matching_sale_date():
+    csv_text = (
+        "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+        "01/05/2026,01/05/2026,01/06/2026,DDD,DDD Corp,Buy,10,70.00,-700.00\n"
+        "03/01/2026,03/01/2026,03/02/2026,DDD,DDD Corp,Sell,10,80.00,800.00\n"
+    )
+    _lots, transactions, _warnings, realized = parse_csv(csv_text)
+    supplemental = Supplemental1099Summary(
+        tax_year=2026,
+        lots=[
+            Form1099BLot(
+                symbol="DDD",
+                quantity=10,
+                date_sold=date(2026, 6, 15),
+                date_acquired=date(2026, 1, 6),
+                proceeds=800,
+                cost_basis=None,
+                cost_basis_blank=True,
+                form_8949_box="B",
+            )
+        ],
+    )
+    check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized,
+        supplemental=supplemental,
+        tax_year=2026,
+    )
+    ddd = next(row for row in check.rows if row.symbol == "DDD" and row.row_id.startswith("1099:"))
+    assert ddd.offer_csv_basis is False
+    assert ddd.csv_total_basis is None
+
+
+def test_wash_flag_matches_the_csv_trade_date_when_the_1099_uses_settlement():
+    amount, _permanent, ambiguous = _wash_for_row(
+        symbol="EEE",
+        sale_date=date(2026, 6, 16),
+        settle_date=date(2026, 6, 15),
+        quantity=10,
+        wash_flags=[
+            WashSaleFlag(
+                symbol="EEE",
+                sale_date=date(2026, 6, 15),
+                sale_quantity=10,
+                sale_loss=50,
+                repurchase_date=date(2026, 6, 20),
+                repurchase_quantity=10,
+                disallowed_loss=50,
+                adjusted_cost_basis=550,
+            )
+        ],
+        wash_chains=[],
+        lot_wash=None,
+    )
+    assert ambiguous is False
+    assert amount == pytest.approx(50)
+
+
+def test_unmatched_option_expiration_is_flagged():
+    csv_text = (
+        "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+        "08/12/2026,08/12/2026,08/13/2026,XYZ,XYZ 12/18/2026 Call $15.00,OEXP,1,0.00,0.00\n"
+    )
+    _lots, transactions, _warnings, realized = parse_csv(csv_text)
+    check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized,
+        supplemental=None,
+        tax_year=2026,
+    )
+    assert check.flagged_count == 1
+    assert check.rows[0].symbol == "XYZ"
+    assert check.rows[0].reason == "Purchase not in your CSV"
+
+
+def test_snapshot_year_conflict_does_not_fail_a_saved_correction(monkeypatch):
+    monkeypatch.setattr(main, "_save_history_best_effort", lambda *a, **k: True)
+    body = _analyze("jor244-f1.csv").json()
+    analysis_id = body["analysis_id"]
+    mark_paid(analysis_id, "cs_test_conflict", "test-user-123")
+    row = client.get(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-check"
+    ).json()["cost_basis_check"]["rows"][0]
+
+    def _conflict(*_a, **_k):
+        raise PacketSnapshotYearConflict(analysis_id, 2025, 2026)
+
+    monkeypatch.setattr(
+        main,
+        "list_packet_snapshots_for_identity",
+        lambda *a, **k: (
+            [{"packet_payload": {"cost_basis_check": {}}, "tax_year": 2025, "paid_at": "x"}],
+            True,
+        ),
+    )
+    monkeypatch.setattr(main, "save_packet_snapshot", _conflict)
+    response = client.post(
+        f"/api/portfolio/analysis/{analysis_id}/cost-basis-corrections",
+        json={
+            "row_id": row["row_id"],
+            "kind": "manual",
+            "total_basis": "40.00",
+            "date_acquired": "2026-01-02",
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["cost_basis_check"]["rows"][0]["column_e_basis"] == pytest.approx(40)

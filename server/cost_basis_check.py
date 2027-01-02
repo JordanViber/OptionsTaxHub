@@ -7,6 +7,7 @@ totals are not rewritten.
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from datetime import date, datetime
 from itertools import groupby
@@ -172,6 +173,9 @@ def scan_csv_slices(transactions: list[Transaction] | None) -> list[_CsvSlice]:
                     TransCode.SELL,
                     TransCode.STC,
                     TransCode.BTC,
+                    TransCode.OEXP,
+                    TransCode.OASGN,
+                    TransCode.OEXCS,
                 }
                 remaining_before = None
                 if txn.trans_code in sell_codes or (
@@ -302,6 +306,7 @@ def _wash_for_row(
     wash_flags: list[Any],
     wash_chains: list[Any],
     lot_wash: Optional[float],
+    settle_date: Optional[date] = None,
 ) -> tuple[Optional[float], bool, bool]:
     """Return (amount, permanent, ambiguous)."""
     matches = []
@@ -318,7 +323,8 @@ def _wash_for_row(
         flag_date = _parse_date(flag_date)
         if (flag_symbol or "").upper() != (symbol or "").upper():
             continue
-        if sale_date and flag_date and flag_date != sale_date:
+        sale_dates = {item for item in (sale_date, settle_date) if item is not None}
+        if flag_date and sale_dates and flag_date not in sale_dates:
             continue
         if flag_qty is not None and abs(float(flag_qty) - float(quantity)) > QTY_EPS:
             continue
@@ -362,6 +368,14 @@ def apply_row_values(row: CostBasisCheckRow) -> CostBasisCheckRow:
     gain: Optional[float] = None
     source = "Unknown"
     unresolved = True
+
+    if correction is None:
+        if row.original_date_acquired is not None or row.date_acquired is None:
+            row.date_acquired = row.original_date_acquired
+    elif correction.date_acquired:
+        row.date_acquired = correction.date_acquired
+    if row.box_assumed:
+        row.form_8949_box = _assumed_box(row.date_acquired, row.date_sold)
 
     if row.review_needed and correction is None:
         row.column_e_basis = reported
@@ -428,14 +442,24 @@ def apply_row_values(row: CostBasisCheckRow) -> CostBasisCheckRow:
     row.gain_loss = gain
     row.basis_source = source
     row.unresolved = unresolved
-    if correction.date_acquired:
-        row.date_acquired = correction.date_acquired
     return row
 
 
 def _row_id(prefix: str, symbol: str, sold: Optional[date], qty: float, proceeds: float) -> str:
     sold_key = sold.isoformat() if sold else "none"
     return f"{prefix}:{symbol}:{sold_key}:{qty:.4f}:{proceeds:.2f}"
+
+
+def _unique_row_id(base: str, used: set[str]) -> str:
+    if base not in used:
+        used.add(base)
+        return base
+    index = 2
+    while f"{base}:{index}" in used:
+        index += 1
+    unique = f"{base}:{index}"
+    used.add(unique)
+    return unique
 
 
 def build_cost_basis_check(
@@ -461,14 +485,16 @@ def build_cost_basis_check(
         }
     )
 
+    used_row_ids: set[str] = set()
     same_year = bool(
         supplemental
         and is_same_year_1099_compare(supplemental.tax_year, tax_year)
     )
+    expected_previous_year = tax_year - 1
     year_mismatch = bool(
         supplemental
         and supplemental.tax_year is not None
-        and supplemental.tax_year != tax_year
+        and supplemental.tax_year not in (tax_year, expected_previous_year)
     )
     lots = list(supplemental.lots) if same_year and supplemental else []
     csv_only = not same_year
@@ -482,16 +508,6 @@ def build_cost_basis_check(
             if index in used_slices:
                 continue
             if _same_sale(lot, item):
-                return index, item
-        # Partial quantity: 1099 qty may equal unmatched remainder only.
-        for index, item in enumerate(year_slices):
-            if index in used_slices:
-                continue
-            if (lot.symbol or "").upper() != item.symbol.upper():
-                continue
-            if _cents_close(lot.proceeds, item.proceeds) and abs(
-                lot.quantity - item.quantity
-            ) <= QTY_EPS:
                 return index, item
         return None
 
@@ -532,6 +548,7 @@ def build_cost_basis_check(
                 wash_flags=wash_flags or [],
                 wash_chains=wash_chains or [],
                 lot_wash=lot.wash_sale_disallowed,
+                settle_date=csv_slice.settle_date if csv_slice else None,
             )
             if wash_amb:
                 review = True
@@ -542,7 +559,10 @@ def build_cost_basis_check(
                 else "Purchase recorded at $0"
             )
             row = CostBasisCheckRow(
-                row_id=_row_id("1099", lot.symbol, lot.date_sold, lot.quantity, lot.proceeds),
+                row_id=_unique_row_id(
+                    _row_id("1099", lot.symbol, lot.date_sold, lot.quantity, lot.proceeds),
+                    used_row_ids,
+                ),
                 symbol=lot.symbol,
                 description=lot.description or lot.symbol,
                 account=_account_name(csv_slice.account_label if csv_slice else None),
@@ -550,6 +570,7 @@ def build_cost_basis_check(
                 proceeds=_money(lot.proceeds) or 0.0,
                 date_sold=lot.date_sold,
                 date_acquired=lot.date_acquired,
+                original_date_acquired=lot.date_acquired,
                 form_8949_box=lot.form_8949_box or "",
                 box_assumed=False,
                 reason="Review needed" if lot.is_aggregate else reason,
@@ -576,7 +597,13 @@ def build_cost_basis_check(
             # Same-year 1099 already listed the sale; skip leftover CSV gap.
             paired = False
             for lot in lots:
-                if _same_sale(lot, item):
+                if (lot.symbol or "").upper() != item.symbol.upper():
+                    continue
+                sold = lot.date_sold
+                if sold is None or any(
+                    candidate and abs((candidate - sold).days) <= 2
+                    for candidate in (item.settle_date, item.sale_date)
+                ):
                     paired = True
                     break
             if paired:
@@ -592,10 +619,14 @@ def build_cost_basis_check(
             wash_flags=wash_flags or [],
             wash_chains=wash_chains or [],
             lot_wash=None,
+            settle_date=item.settle_date,
         )
         review = wash_amb or item.is_short_option
         row = CostBasisCheckRow(
-            row_id=_row_id("csv", item.symbol, item.sale_date, item.quantity, item.proceeds),
+            row_id=_unique_row_id(
+                _row_id("csv", item.symbol, item.sale_date, item.quantity, item.proceeds),
+                used_row_ids,
+            ),
             symbol=item.symbol,
             description=item.description or item.symbol,
             account=_account_name(item.account_label),
@@ -603,6 +634,7 @@ def build_cost_basis_check(
             proceeds=item.proceeds,
             date_sold=item.settle_date or item.sale_date,
             date_acquired=item.purchase_date,
+            original_date_acquired=item.purchase_date,
             form_8949_box="" if lots else assumed,
             box_assumed=not lots,
             reason=reason,
@@ -671,6 +703,8 @@ def validate_manual_entry(
         amount = float(str(total_basis_raw).replace(",", "").replace("$", ""))
     except (TypeError, ValueError):
         return None, None, "Enter a numeric total basis."
+    if not math.isfinite(amount):
+        return None, None, "Enter a numeric total basis."
     if amount < 0:
         return None, None, "Total basis cannot be negative."
     if abs(amount) <= CENTS:
@@ -698,6 +732,7 @@ def apply_correction_to_check(
         return check, "This row needs review and cannot take an automatic correction."
     if kind == "clear":
         row.correction = None
+        row.date_acquired = row.original_date_acquired
         apply_row_values(row)
     elif kind == "csv":
         if not row.offer_csv_basis or row.csv_total_basis is None:

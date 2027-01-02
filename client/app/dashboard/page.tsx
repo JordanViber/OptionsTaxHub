@@ -3281,9 +3281,11 @@ export default function DashboardPage() {
               seasonUnlocked={seasonUnlocked}
               washChainHint={washChainHint}
               onCostBasisCheckChange={(check) => {
+                const requestedId = displayedAnalysis?.analysis_id;
                 setLoadedAnalysis((current) => {
                   const base = current ?? displayedAnalysisRef.current;
                   if (!base) return current;
+                  if (requestedId && base.analysis_id !== requestedId) return current;
                   return { ...base, cost_basis_check: check };
                 });
               }}
