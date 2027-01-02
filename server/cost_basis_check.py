@@ -295,22 +295,38 @@ def _csv_gap_covered_by_1099(
             continue
         if not _dates_near(lot, item):
             continue
-        if abs(float(lot.quantity) - float(item.quantity)) <= QTY_EPS and _cents_close(
-            lot.proceeds, item.proceeds
-        ):
-            return True
-        group = [
+        same_sale = [
             other
             for other in year_slices
             if other.symbol.upper() == item.symbol.upper()
             and (other.account_label or "") == (item.account_label or "")
             and other.sale_date == item.sale_date
         ]
-        group_qty = sum(other.quantity for other in group)
-        group_proceeds = sum(other.proceeds for other in group)
-        if abs(float(lot.quantity) - group_qty) <= QTY_EPS and _cents_close(
-            lot.proceeds, group_proceeds
-        ):
+        if _slice_in_matching_subset(lot, same_sale, item):
+            return True
+    return False
+
+
+def _slice_in_matching_subset(
+    lot: Form1099BLot,
+    candidates: list[_CsvSlice],
+    item: _CsvSlice,
+) -> bool:
+    """True when some same-day subset matches the 1099 lot and includes item."""
+    if not candidates or len(candidates) > 12:
+        return False
+    target_qty = float(lot.quantity)
+    for mask in range(1, 1 << len(candidates)):
+        chosen = [
+            candidate
+            for index, candidate in enumerate(candidates)
+            if mask & (1 << index)
+        ]
+        if item not in chosen:
+            continue
+        qty = sum(candidate.quantity for candidate in chosen)
+        proceeds = sum(candidate.proceeds for candidate in chosen)
+        if abs(qty - target_qty) <= QTY_EPS and _cents_close(proceeds, lot.proceeds):
             return True
     return False
 

@@ -1055,6 +1055,43 @@ def test_zero_basis_slice_and_remainder_stay_one_1099_item():
     assert ccc[0].quantity == pytest.approx(6)
 
 
+def test_same_day_unmatched_sale_stays_flagged_beside_a_covered_remainder():
+    csv_text = (
+        "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
+        "08/01/2026,08/01/2026,08/02/2026,CCC,CCC Corp,Buy,4,5.00,-20.00\n"
+        "08/03/2026,08/03/2026,08/04/2026,CCC,CCC Corp,Sell,6,8.00,48.00\n"
+        "08/03/2026,08/04/2026,08/04/2026,CCC,CCC Corp,Sell,1,9.00,9.00\n"
+    )
+    _lots, transactions, _warnings, realized = parse_csv(csv_text)
+    supplemental = Supplemental1099Summary(
+        tax_year=2026,
+        lots=[
+            Form1099BLot(
+                symbol="CCC",
+                quantity=6,
+                date_sold=date(2026, 8, 4),
+                proceeds=48,
+                cost_basis=None,
+                cost_basis_blank=True,
+                form_8949_box="B",
+            )
+        ],
+    )
+    check = build_cost_basis_check(
+        transactions=transactions,
+        realized_events=realized,
+        supplemental=supplemental,
+        tax_year=2026,
+    )
+    ccc = [row for row in check.rows if row.symbol == "CCC"]
+    assert len(ccc) == 2
+    assert any(row.row_id.startswith("1099:") and row.quantity == pytest.approx(6) for row in ccc)
+    csv_rows = [row for row in ccc if row.row_id.startswith("csv:")]
+    assert len(csv_rows) == 1
+    assert csv_rows[0].quantity == pytest.approx(1)
+    assert csv_rows[0].proceeds == pytest.approx(9)
+
+
 def test_csv_basis_offer_requires_a_matching_sale_date():
     csv_text = (
         "Activity Date,Process Date,Settle Date,Instrument,Description,Trans Code,Quantity,Price,Amount\n"
